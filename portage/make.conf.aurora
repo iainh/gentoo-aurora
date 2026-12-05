@@ -1,0 +1,16 @@
+# Append to /etc/portage/make.conf on an Apple Silicon Mac running the Aurora stack.
+
+# The Aurora packages and much of the Apple Silicon stack are ~arm64 only.
+ACCEPT_KEYWORDS="~arm64"
+
+# Aurora's Mesa fork (Gallium asahi, Vulkan Honeykrisp) arrives in a later
+# overlay phase; set the card now so the rest of the tree builds against it.
+VIDEO_CARDS="asahi"
+
+# aura (sys-boot/aura) needs dev-lang/rust built with this bare-metal target.
+RUST_CROSS_TARGETS="AArch64:aarch64-unknown-none-softfloat:aarch64-unknown-linux-gnu"
+
+# Kernel installation: dracut builds the initramfs, grub-mkconfig the menu,
+# and aurora-scripts' hooks rerun update-m1n1 afterwards.
+USE="${USE} dracut grub"
+GRUB_PLATFORMS="efi-64"

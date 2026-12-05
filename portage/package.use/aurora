@@ -1,0 +1,7 @@
+# The kernel's Rust drivers need the source and rustfmt; aura needs the
+# aarch64-unknown-none-softfloat target (RUST_CROSS_TARGETS in make.conf),
+# which dev-lang/rust-bin does not ship.
+dev-lang/rust rust-src rustfmt
+
+# Kernel installation: dracut initramfs, grub-mkconfig, systemd kernel-install.
+sys-kernel/installkernel dracut grub systemd

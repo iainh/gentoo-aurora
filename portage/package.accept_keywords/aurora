@@ -1,0 +1,2 @@
+# Everything from the Aurora overlay is ~arm64.
+*/*::aurora ~arm64

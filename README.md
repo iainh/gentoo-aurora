@@ -1,0 +1,22 @@
+# gentoo-aurora
+
+Tooling and documentation for installing Gentoo on an Apple Silicon Mac (first target: M4 Pro MacBook Pro) with Aurora Silicon's Linux stack. The ebuilds live in the companion [aurora-overlay](../aurora-overlay).
+
+## Why it installs from Aurora ALARM
+
+Gentoo's Asahi route (UEFI-only environment, then a live USB) does not work on an M4. Aurora's U-Boot does not boot USB on t6040, its installer has no UEFI-only profile, and the M4 needs Aurora's kernel and its aura bootloader. So the Aurora installer sets up the boot chain with its minimal Arch Linux ARM profile, and Gentoo is built in a second btrfs subvolume from that running system. Gentoo then takes over the boot loader and Stage 2. See [docs/install.md](docs/install.md).
+
+## Layout
+
+| Path | What |
+| --- | --- |
+| `docs/install.md` | The install procedure, step by step |
+| `portage/` | Portage configuration for the Mac: `make.conf` additions, masks, keywords, USE flags, `repos.conf` |
+| `scripts/install-from-alarm.sh` | From ALARM: create the `gentoo` subvolume, unpack a verified stage3, write fstab, copy the configuration and overlay, mount the chroot |
+| `scripts/gentoo-setup.sh` | In the chroot: build the system; with `--take-over-boot`, make Gentoo's GRUB the boot loader |
+| `scripts/sync-pins.py` | Compare the overlay's pins with alarm-aurora's |
+| `scripts/manifest-dist.py` | Write Manifest DIST entries from local distfiles when Portage is not available |
+
+## Status
+
+Untested on hardware. The scripts pass `bash -n` and shellcheck; the overlay passes `pkgcheck scan`.

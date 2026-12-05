@@ -1,0 +1,89 @@
+#!/usr/bin/env python3
+"""Compare the aurora overlay's pins with Aurora's Arch Linux ARM pins.
+
+    sync-pins.py [--overlay PATH] [--ref REF]
+
+alarm-aurora's sources.json and PKGBUILDs (Testing channel) are the reference:
+the overlay builds the same kernel, aura and U-Boot commits, so the device
+trees, bootloader and kernel stay a qualified set. Prints one line per pin and
+exits 1 when any differ. Bump the kernel, aura and U-Boot together.
+"""
+import argparse
+import json
+import re
+import sys
+import urllib.request
+from pathlib import Path
+
+RAW = 'https://raw.githubusercontent.com/aurora-silicon/alarm-aurora/{ref}/{path}'
+
+
+def fetch(ref, path):
+    with urllib.request.urlopen(RAW.format(ref=ref, path=path), timeout=30) as response:
+        return response.read().decode()
+
+
+def ebuild(overlay, package):
+    files = sorted((overlay / package).glob('*.ebuild'))
+    if not files:
+        raise SystemExit(f'sync-pins: no ebuild for {package} in {overlay}')
+    path = files[-1]
+    return path, path.read_text()
+
+
+def variable(text, name):
+    match = re.search(rf'^{name}="?([^"\n]*)"?$', text, re.MULTILINE)
+    return match[1] if match else None
+
+
+def pkgbuild_value(text, name):
+    match = re.search(rf'^{name}=["\']?([^"\'\n]*)', text, re.MULTILINE)
+    return match[1] if match else None
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument('--overlay', type=Path,
+                        default=Path(__file__).resolve().parents[2] / 'aurora-overlay')
+    parser.add_argument('--ref', default='main', help='alarm-aurora branch, tag or commit')
+    args = parser.parse_args()
+
+    sources = json.loads(fetch(args.ref, 'sources.json'))
+    linux_pkgbuild = fetch(args.ref, 'packages/linux-aurora/PKGBUILD')
+    scripts_pkgbuild = fetch(args.ref, 'packages/asahi-scripts/PKGBUILD')
+    dtb_abi = fetch(args.ref, 'packages/linux-aurora/dtb-abi').strip()
+
+    kernel_path, kernel = ebuild(args.overlay, 'sys-kernel/aurora-kernel')
+    aura_path, _ = ebuild(args.overlay, 'sys-boot/aura')
+    uboot_path, uboot = ebuild(args.overlay, 'sys-boot/u-boot-aurora')
+    scripts_path, _ = ebuild(args.overlay, 'sys-apps/aurora-scripts')
+    bindgen_path, bindgen = ebuild(args.overlay, 'dev-util/bindgen')
+
+    aura_pv = re.search(r'aura-(.+)\.ebuild$', aura_path.name)[1].replace('_beta', 'b')
+    scripts_pv = re.search(r'aurora-scripts-(.+)\.ebuild$', scripts_path.name)[1]
+    alarm_scripts = (f"{pkgbuild_value(scripts_pkgbuild, 'pkgver')}_p"
+                     f"{pkgbuild_value(scripts_pkgbuild, 'pkgrel')}")
+
+    rows = [
+        ('kernel commit', kernel_path, variable(kernel, 'AURORA_COMMIT'), sources['kernel-aurora']['commit']),
+        ('kernel DT ABI', kernel_path, variable(kernel, 'AURORA_DTB_ABI'), dtb_abi),
+        ('bindgen patches (kernel commit)', bindgen_path, variable(bindgen, 'AURORA_COMMIT'),
+         sources['kernel-aurora']['commit']),
+        ('aura version', aura_path, aura_pv, sources['aura']['version']),
+        ('aura the kernel needs', kernel_path, aura_pv, pkgbuild_value(linux_pkgbuild, '_aura_version')),
+        ('U-Boot commit', uboot_path, variable(uboot, 'UBOOT_COMMIT'), sources['uboot-aurora']['commit']),
+        ('asahi-scripts', scripts_path, scripts_pv, alarm_scripts),
+    ]
+    drift = False
+    for label, path, ours, theirs in rows:
+        same = ours == theirs
+        drift |= not same
+        mark = 'ok   ' if same else 'DRIFT'
+        print(f'{mark} {label:32} overlay {ours}  alarm-aurora {theirs}  ({path.parent.name})')
+    if drift:
+        print('\nBump the kernel, aura and U-Boot together, then regenerate their Manifests.')
+    return 1 if drift else 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

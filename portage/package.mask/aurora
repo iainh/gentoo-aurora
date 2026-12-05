@@ -1,0 +1,15 @@
+# The Aurora kernel is the only kernel that boots on an M4 (CTXR window,
+# t6040 device trees). Keep every other distribution kernel out.
+sys-kernel/gentoo-kernel
+sys-kernel/gentoo-kernel-bin
+sys-kernel/asahi-kernel
+virtual/dist-kernel::gentoo
+virtual/dist-kernel::asahi
+
+# aura replaces m1n1, and Aurora U-Boot replaces Asahi's.
+sys-boot/m1n1
+sys-boot/m1n1-bin
+sys-boot/u-boot::asahi
+
+# Aurora's kernel needs bindgen with its layout repairs (::aurora -r100).
+dev-util/bindgen::gentoo
