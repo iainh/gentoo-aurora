@@ -28,6 +28,8 @@ mountpoint -q /boot/efi || die "/boot/efi (the ESP) is not mounted"
 install_system() {
     step "Syncing ::gentoo"
     emerge-webrsync
+    # ::aurora syncs with git.
+    emerge --noreplace dev-vcs/git
 
     step "Checking the profile"
     local profile

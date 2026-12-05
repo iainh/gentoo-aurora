@@ -23,12 +23,13 @@ Disk layout after the Aurora installer: the ESP (`/boot/efi`), an ext4 `/boot`, 
 
 ## 2. ALARM: prepare the Gentoo root
 
-Copy both repositories (`aurora-overlay`, `gentoo-aurora`) onto ALARM, then:
-
 ```sh
-sudo pacman -S --needed btrfs-progs gnupg curl
-sudo ./gentoo-aurora/scripts/install-from-alarm.sh ./aurora-overlay
+sudo pacman -S --needed btrfs-progs gnupg curl git
+git clone https://github.com/iainh/gentoo-aurora.git
+sudo ./gentoo-aurora/scripts/install-from-alarm.sh
 ```
+
+The script clones [aurora-overlay](https://github.com/iainh/aurora-overlay) itself. To test local overlay changes, pass the path of your own git checkout instead; it is cloned from there, with GitHub as its origin.
 
 The script:
 
@@ -36,7 +37,7 @@ The script:
 - creates the btrfs subvolume `gentoo`;
 - downloads the latest `stage3-arm64-desktop-systemd`, verifies its signature against releng@gentoo.org and unpacks it;
 - writes Gentoo's fstab (sharing ALARM's `/boot` and ESP);
-- copies `portage/` into `/etc/portage` and the overlay into `/var/db/repos/aurora`;
+- copies `portage/` into `/etc/portage` and clones the overlay into `/var/db/repos/aurora`, where `emerge --sync` keeps it up to date;
 - mounts everything under `/mnt/gentoo`.
 
 Nothing that boots changes.

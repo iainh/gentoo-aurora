@@ -21,6 +21,8 @@ for dir in package.mask package.accept_keywords package.use package.license repo
     mkdir -p "$portage/$dir"
     cp "$tooling/portage/$dir/"* "$portage/$dir/"
 done
+# The overlay comes from the host checkout, not from git.
+sed -i 's/^auto-sync = yes$/auto-sync = no/' "$portage/repos.conf/aurora.conf"
 
 # Rewrite the block this tooling appended to make.conf.
 sed -i '/^# aurora (gentoo-aurora)$/,$d' "$portage/make.conf"

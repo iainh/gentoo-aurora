@@ -4,12 +4,15 @@
 # Prepare a Gentoo root beside a running Aurora ALARM install on an Apple
 # Silicon Mac, ready to chroot into.
 #
-#   sudo ./install-from-alarm.sh /path/to/aurora-overlay
+#   sudo ./install-from-alarm.sh [/path/to/aurora-overlay]
 #
 # It creates the btrfs subvolume "gentoo" next to ALARM's "root", unpacks a
 # verified stage3 (arm64 desktop systemd, merged-usr) into it, writes its
-# fstab (sharing ALARM's /boot and ESP), copies the Portage configuration and
-# the aurora overlay, and mounts everything under /mnt/gentoo.
+# fstab (sharing ALARM's /boot and ESP), copies the Portage configuration,
+# clones the aurora overlay, and mounts everything under /mnt/gentoo.
+#
+# The overlay is cloned from GitHub, or from a local git checkout if one is
+# given; either way its origin is GitHub, so Portage keeps it synced.
 #
 # It changes nothing that boots: the ESP, /boot and ALARM's root are only
 # mounted. Run gentoo-setup.sh inside the chroot next.
@@ -22,19 +25,22 @@ STAGE3_FLAVOUR=desktop-systemd
 MIRROR=${GENTOO_MIRROR:-https://distfiles.gentoo.org}
 AUTOBUILDS="$MIRROR/releases/arm64/autobuilds"
 HERE=$(cd "$(dirname "$0")/.." && pwd)
+OVERLAY_URL=https://github.com/iainh/aurora-overlay.git
 
 die() { echo "install-from-alarm: $*" >&2; exit 1; }
 step() { printf '\n==> %s\n' "$*"; }
 
-overlay=${1:-}
-[[ -n $overlay && -f $overlay/profiles/repo_name ]] ||
-    die "usage: $0 /path/to/aurora-overlay"
-[[ $(<"$overlay/profiles/repo_name") == aurora ]] || die "$overlay is not the aurora overlay"
+overlay=${1:-$OVERLAY_URL}
+if [[ $overlay != "$OVERLAY_URL" ]]; then
+    [[ -d $overlay/.git && -f $overlay/profiles/repo_name ]] ||
+        die "usage: $0 [/path/to/aurora-overlay git checkout]"
+    [[ $(<"$overlay/profiles/repo_name") == aurora ]] || die "$overlay is not the aurora overlay"
+fi
 [[ $EUID == 0 ]] || die "run as root"
 [[ $(uname -m) == aarch64 ]] || die "run on the Mac, under Aurora ALARM"
 grep -aq 'apple,' /proc/device-tree/compatible 2>/dev/null || die "this is not an Apple Silicon Mac"
-for tool in btrfs findmnt gpg curl tar xz; do
-    command -v "$tool" >/dev/null || die "missing $tool (pacman -S --needed btrfs-progs gnupg curl tar xz)"
+for tool in btrfs findmnt gpg curl tar xz git; do
+    command -v "$tool" >/dev/null || die "missing $tool (pacman -S --needed btrfs-progs gnupg curl tar xz git)"
 done
 
 step "Checking ALARM's layout"
@@ -117,8 +123,8 @@ grep -q 'aurora (gentoo-aurora)' "$portage/make.conf" || {
 
 mkdir -p "$TARGET/var/db/repos"
 rm -rf "$TARGET/var/db/repos/aurora"
-cp -a "$overlay" "$TARGET/var/db/repos/aurora"
-rm -rf "$TARGET/var/db/repos/aurora/.git"
+git clone "$overlay" "$TARGET/var/db/repos/aurora"
+git -C "$TARGET/var/db/repos/aurora" remote set-url origin "$OVERLAY_URL"
 
 install -Dm755 "$HERE/scripts/gentoo-setup.sh" "$TARGET/root/gentoo-setup.sh"
 printf 'ROOT_UUID=%s\nBOOT_UUID=%s\nEFI_UUID=%s\nSUBVOL=%s\n' \
