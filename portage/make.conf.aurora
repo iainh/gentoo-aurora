@@ -6,8 +6,9 @@ ACCEPT_KEYWORDS="~arm64"
 # Aurora's Mesa fork: Gallium asahi and Vulkan Honeykrisp for the Apple GPU.
 VIDEO_CARDS="asahi"
 
-# aura (sys-boot/aura) needs dev-lang/rust built with this bare-metal target.
-RUST_CROSS_TARGETS="AArch64:aarch64-unknown-none-softfloat:aarch64-unknown-linux-gnu"
+# aura (sys-boot/aura) needs Rust's aarch64-unknown-none-softfloat std;
+# dev-lang/rust-bin and dev-lang/rust both provide it with this.
+RUST_SYSROOTS="aarch64_unknown_none"
 
 # Kernel installation: dracut builds the initramfs, grub-mkconfig the menu,
 # and aurora-scripts' hooks rerun update-m1n1 afterwards.

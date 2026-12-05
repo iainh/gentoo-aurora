@@ -1,7 +1,7 @@
-# The kernel's Rust drivers need the source and rustfmt; aura needs the
-# aarch64-unknown-none-softfloat target (RUST_CROSS_TARGETS in make.conf),
-# which dev-lang/rust-bin does not ship.
+# The kernel's Rust drivers need the source and rustfmt; aura's bare-metal
+# target comes from RUST_SYSROOTS in make.conf.
 dev-lang/rust rust-src rustfmt
+dev-lang/rust-bin rust-src rustfmt
 
 # Kernel installation: dracut initramfs, grub-mkconfig, systemd kernel-install.
 sys-kernel/installkernel dracut grub systemd
@@ -13,3 +13,6 @@ media-libs/lsp-plugins lv2
 
 # Honeykrisp, the Vulkan driver for the Apple GPU.
 media-libs/mesa vulkan
+
+# aurora-sep[sk] and aurora-fido: SSH keys held by the Secure Enclave.
+net-misc/openssh security-key

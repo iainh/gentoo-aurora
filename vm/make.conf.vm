@@ -1,0 +1,7 @@
+
+# Build VM additions (gentoo-aurora/vm): keep every package as a binary
+# package for the Mac, and take dependencies from Gentoo's binhost.
+FEATURES="${FEATURES} buildpkg getbinpkg binpkg-request-signature parallel-fetch"
+MAKEOPTS="-j12 -l12"
+EMERGE_DEFAULT_OPTS="--jobs=3 --load-average=12 --keep-going=y"
+PKGDIR="/var/cache/binpkgs"

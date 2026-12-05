@@ -1,0 +1,2 @@
+# Firmware for the Mac's non-Apple parts (and fallbacks the kernel requests).
+sys-kernel/linux-firmware linux-fw-redistributable

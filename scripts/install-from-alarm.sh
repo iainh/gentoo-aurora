@@ -106,7 +106,7 @@ EOF
 cp -L /etc/resolv.conf "$TARGET/etc/resolv.conf"
 
 portage=$TARGET/etc/portage
-for dir in package.mask package.accept_keywords package.use repos.conf; do
+for dir in package.mask package.accept_keywords package.use package.license repos.conf; do
     mkdir -p "$portage/$dir"
     cp "$HERE/portage/$dir/"* "$portage/$dir/"
 done

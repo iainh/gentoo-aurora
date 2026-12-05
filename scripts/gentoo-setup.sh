@@ -44,10 +44,6 @@ install_system() {
             >> /etc/default/update-m1n1
     fi
 
-    step "Building dev-lang/rust with the aarch64-unknown-none-softfloat target"
-    # rust-bin lacks the bare-metal target aura needs; this is a long build.
-    emerge --oneshot --noreplace dev-lang/rust
-
     step "Configuring GRUB"
     emerge --noreplace sys-boot/grub
     local cmdline="rootflags=subvol=$SUBVOL user4k=on console=tty0"
