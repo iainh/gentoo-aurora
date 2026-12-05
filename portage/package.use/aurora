@@ -5,3 +5,11 @@ dev-lang/rust rust-src rustfmt
 
 # Kernel installation: dracut initramfs, grub-mkconfig, systemd kernel-install.
 sys-kernel/installkernel dracut grub systemd
+
+# Aurora's audio stack: speakerguardd v2 runs as LV2 plugins inside PipeWire's
+# filter graph, and aurora-audio needs PipeWire as the sound server.
+media-video/pipewire extra lv2 sound-server
+media-libs/lsp-plugins lv2
+
+# Honeykrisp, the Vulkan driver for the Apple GPU.
+media-libs/mesa vulkan

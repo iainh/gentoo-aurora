@@ -13,3 +13,23 @@ sys-boot/u-boot::asahi
 
 # Aurora's kernel needs bindgen with its layout repairs (::aurora -r100).
 dev-util/bindgen::gentoo
+
+# Aurora forks of ::gentoo packages. The overlay's versions carry Aurora's
+# patches and pins; mask the ::gentoo copies so a newer upstream version
+# never replaces them.
+# Mesa must match the Aurora kernel's DRM UAPI.
+media-libs/mesa::gentoo
+dev-util/mesa_clc::gentoo
+# speakerguardd v2 needs Aurora's PipeWire patches (pipewire-speaker-graph).
+media-video/pipewire::gentoo
+media-libs/lsp-plugins::gentoo
+media-sound/alsa-utils::gentoo
+sys-power/upower::gentoo
+# Aurora's libfprint reports a full sensor store; a stock fprintd would answer
+# by deleting a print that may belong to macOS.
+sys-auth/libfprint::gentoo
+sys-auth/fprintd::gentoo
+
+# If ::asahi is also enabled: Aurora pins its own audio plugins.
+media-libs/bankstown-lv2::asahi
+media-libs/triforce-lv2::asahi

@@ -3,8 +3,7 @@
 # The Aurora packages and much of the Apple Silicon stack are ~arm64 only.
 ACCEPT_KEYWORDS="~arm64"
 
-# Aurora's Mesa fork (Gallium asahi, Vulkan Honeykrisp) arrives in a later
-# overlay phase; set the card now so the rest of the tree builds against it.
+# Aurora's Mesa fork: Gallium asahi and Vulkan Honeykrisp for the Apple GPU.
 VIDEO_CARDS="asahi"
 
 # aura (sys-boot/aura) needs dev-lang/rust built with this bare-metal target.
