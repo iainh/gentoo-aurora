@@ -25,6 +25,59 @@ step() { printf '\n==> %s\n' "$*"; }
 . /root/aurora-layout
 mountpoint -q /boot/efi || die "/boot/efi (the ESP) is not mounted"
 
+# Print rd.luks.name=<LUKS UUID>=<name> when / is on a LUKS volume, as when
+# the Aurora installer encrypted the disk. ALARM's initramfs takes the volume
+# from its crypttab.initramfs; Gentoo's dracut initramfs needs it on the
+# command line, under the same /dev/mapper name grub-mkconfig puts in root=.
+luks_option() {
+    local src dm slaves
+    src=$(findmnt -nro SOURCE /)
+    src=${src%%\[*}
+    [[ $src == /dev/mapper/* ]] || return 0
+    dm=$(basename "$(readlink -f "$src")")
+    [[ $(<"/sys/block/$dm/dm/uuid") == CRYPT-LUKS* ]] || die "$src is not a LUKS volume"
+    slaves=("/sys/block/$dm/slaves/"*)
+    [[ ${#slaves[@]} == 1 && -e ${slaves[0]} ]] || die "cannot tell the device under $src"
+    printf 'rd.luks.name=%s=%s\n' "$(blkid -s UUID -o value "/dev/${slaves[0]##*/}")" "${src#/dev/mapper/}"
+}
+
+# GRUB's settings and, on an encrypted disk, what the initramfs needs to
+# unlock it. Safe to run again: it replaces its own block in /etc/default/grub.
+configure_boot() {
+    local grub=/etc/default/grub luks
+    step "Configuring GRUB"
+    emerge --noreplace sys-boot/grub
+    luks=$(luks_option)
+
+    if grep -qx '# end aurora (gentoo-setup)' "$grub"; then
+        sed -i '/^# aurora (gentoo-setup)$/,/^# end aurora (gentoo-setup)$/d' "$grub"
+    else
+        # Earlier versions wrote the marker and one GRUB_CMDLINE_LINUX line.
+        sed -i '/^# aurora (gentoo-setup)$/{N;d}' "$grub"
+    fi
+    cat >> "$grub" <<EOF
+# aurora (gentoo-setup)
+GRUB_CMDLINE_LINUX="rootflags=subvol=$SUBVOL user4k=on console=tty0${luks:+ $luks}"
+# The Mac's keyboard does not work in GRUB, so entries are chosen with
+# grub-set-default and grub-reboot, never from the menu.
+GRUB_DEFAULT=saved
+# ALARM's /boot/vmlinuz-linux-aurora sorts ahead of Gentoo's kernels, and
+# grub-mkconfig gives it no initramfs: make the newest Gentoo kernel the
+# first entry.
+GRUB_TOP_LEVEL=\$(ls -1 /boot/kernel-*-aurora-dist 2>/dev/null | sort -V | tail -n 1)
+# end aurora (gentoo-setup)
+EOF
+
+    if [[ -n $luks ]]; then
+        step "Preparing the initramfs to unlock ${luks##*=}"
+        # dracut unlocks with systemd-cryptsetup (sys-apps/systemd[cryptsetup],
+        # set in package.use/aurora).
+        emerge --oneshot --update --newuse sys-apps/systemd sys-fs/cryptsetup
+        mkdir -p /etc/dracut.conf.d
+        echo 'add_dracutmodules+=" systemd-cryptsetup "' > /etc/dracut.conf.d/50-aurora-luks.conf
+    fi
+}
+
 install_system() {
     step "Syncing ::gentoo"
     emerge-webrsync
@@ -46,12 +99,7 @@ install_system() {
             >> /etc/default/update-m1n1
     fi
 
-    step "Configuring GRUB"
-    emerge --noreplace sys-boot/grub
-    local cmdline="rootflags=subvol=$SUBVOL user4k=on console=tty0"
-    if ! grep -q 'aurora (gentoo-setup)' /etc/default/grub; then
-        printf '\n# aurora (gentoo-setup)\nGRUB_CMDLINE_LINUX="%s"\n' "$cmdline" >> /etc/default/grub
-    fi
+    configure_boot
 
     step "Installing the Aurora boot chain and kernel"
     # installkernel runs grub-mkconfig, which would replace the grub.cfg on the
@@ -98,7 +146,7 @@ take_over_boot() {
     cat > /etc/grub.d/40_aurora_alarm <<EOF
 #!/bin/sh
 cat <<'MENU'
-menuentry 'Aurora ALARM (its own boot loader)' {
+menuentry 'Aurora ALARM (its own boot loader)' --id aurora-alarm {
 	insmod part_gpt
 	insmod fat
 	insmod chain
@@ -112,6 +160,7 @@ EOF
     step "Installing GRUB as $removable"
     grub-install --target=arm64-efi --efi-directory="$esp" --boot-directory=/boot --removable --no-nvram
     grub-mkconfig -o /boot/grub/grub.cfg
+    check_first_entry
 
     step "Confining GRUB's lookups to the startup disk"
     /usr/lib/aurora/aurora-harden-grub --flavor arch
@@ -119,21 +168,56 @@ EOF
         echo 'AURORA_HARDEN_GRUB=1' >> /etc/default/update-m1n1
     fi
 
+    step "Booting Gentoo once, keeping ALARM as the default"
+    # The keyboard does not work in GRUB: if Gentoo fails to boot, the next
+    # power-on goes back to ALARM by itself.
+    grub-set-default aurora-alarm
+    grub-reboot 0
+
     cat <<EOF
 
-Gentoo's GRUB now starts first; its menu also has an entry for ALARM.
-Reboot. Once Gentoo has booted:
+Gentoo's GRUB now starts first. The next boot tries Gentoo once; any boot
+after that goes to ALARM until you commit. Reboot. Once Gentoo has booted:
 
-  1. In Gentoo, remove M1N1_UPDATE_DISABLED=1 from /etc/default/update-m1n1,
-     run update-m1n1, and reboot once so aurora-stage2-commit.service commits
-     the trial (systemctl status aurora-stage2-commit).
-  2. In ALARM, set M1N1_UPDATE_DISABLED=1 in /etc/default/update-m1n1, so
+  1. Run /root/gentoo-setup.sh --commit-boot, so GRUB boots Gentoo by default.
+  2. Remove M1N1_UPDATE_DISABLED=1 from /etc/default/update-m1n1, run
+     update-m1n1, and reboot once so aurora-stage2-commit.service commits the
+     trial (systemctl status aurora-stage2-commit).
+  3. In ALARM, set M1N1_UPDATE_DISABLED=1 in /etc/default/update-m1n1, so
      only Gentoo writes Stage 2.
+
+If Gentoo does not come up, power the Mac off and on: it boots ALARM.
 EOF
+}
+
+# The first menu entry must be a Gentoo kernel: --take-over-boot and
+# --commit-boot boot entry 0.
+check_first_entry() {
+    local first
+    first=$(grep -m1 -E '^[[:space:]]*linux[[:space:]]' /boot/grub/grub.cfg)
+    [[ $first == *kernel-*-aurora-dist* ]] ||
+        die "GRUB's first entry does not boot a Gentoo kernel: $first"
+}
+
+commit_boot() {
+    check_first_entry
+    grub-set-default 0
+    echo "GRUB now boots Gentoo by default. To boot ALARM once: grub-reboot aurora-alarm"
+}
+
+# After changing the boot settings: rewrite them, rebuild the initramfs and
+# regenerate grub.cfg.
+update_boot() {
+    configure_boot
+    step "Reinstalling the kernel (initramfs and grub.cfg)"
+    emerge --config sys-kernel/aurora-kernel
+    check_first_entry
 }
 
 case ${1:-} in
     '') install_system ;;
     --take-over-boot) take_over_boot ;;
-    *) die "usage: $0 [--take-over-boot]" ;;
+    --commit-boot) commit_boot ;;
+    --update-boot) update_boot ;;
+    *) die "usage: $0 [--take-over-boot | --commit-boot | --update-boot]" ;;
 esac

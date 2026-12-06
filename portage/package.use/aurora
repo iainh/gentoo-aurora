@@ -5,6 +5,8 @@ dev-lang/rust-bin rust-src rustfmt
 
 # Kernel installation: dracut initramfs, grub-mkconfig, systemd kernel-install.
 sys-kernel/installkernel dracut grub systemd
+# systemd-cryptsetup, which dracut uses to unlock a LUKS root.
+sys-apps/systemd cryptsetup
 
 # Aurora's audio stack: speakerguardd v2 runs as LV2 plugins inside PipeWire's
 # filter graph, and aurora-audio needs PipeWire as the sound server.

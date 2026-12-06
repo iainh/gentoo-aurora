@@ -17,7 +17,7 @@ Disk layout after the Aurora installer: the ESP (`/boot/efi`), an ext4 `/boot`, 
 ## 1. macOS: install Aurora ALARM minimal
 
 1. Update macOS to 26.6.2 or later. Keep macOS installed: it is the only way to get firmware updates. The M4 Pro boots from a macOS 26.6.2 stub; the 27.2 stub currently panics.
-2. Run the Aurora Installer and choose **Aurora Alarm, minimal**. Leave encryption off for this experiment. Give Linux enough space for both systems (150 GB or more).
+2. Run the Aurora Installer and choose **Aurora Alarm, minimal**. Encryption works: `gentoo-setup.sh` finds the LUKS volume under ALARM's root and has Gentoo's initramfs unlock it. Give Linux enough space for both systems (150 GB or more).
 3. Follow its Recovery handoff: shut down, hold the power button, choose the stub, authenticate.
 4. Boot ALARM and finish its first-boot setup. Connect to the network.
 
@@ -63,7 +63,7 @@ Create a user before leaving the chroot:
 useradd -m -G wheel,video,audio,input <name> && passwd <name>
 ```
 
-Check that `/boot` has `vmlinuz-7.3.0-p20261205-aurora-dist` and its initramfs, and that `lsinitrd` lists `asahi-firmware`, `aurora-display` and `aurora-early-kms`.
+Check that `/boot` has `kernel-7.3.0-p20261205-aurora-dist` and `initramfs-7.3.0-p20261205-aurora-dist.img`, and that `lsinitrd` lists `asahi-firmware`, `aurora-display` and `aurora-early-kms`.
 
 ## 4. Chroot: hand the boot loader to Gentoo
 
@@ -76,15 +76,19 @@ This:
 1. Copies ALARM's boot loader (Limine) to `EFI/aurora-alarm/` and adds a GRUB menu entry that chainloads it.
 2. Installs Gentoo's GRUB as `EFI/BOOT/BOOTAA64.EFI`, the file U-Boot starts, and runs grub-mkconfig.
 3. Runs `aurora-harden-grub`, so GRUB only looks at the startup disk. Probing U-Boot's extra NVMe namespaces can wedge it. It also sets `AURORA_HARDEN_GRUB=1`, so kernel updates reapply it.
+4. Keeps ALARM as GRUB's saved default and sets the next boot to Gentoo (`grub-reboot 0`).
 
-Reboot. GRUB's menu offers Gentoo first, and also Aurora ALARM.
+The Mac's keyboard does not work in GRUB, so the menu cannot be used. GRUB boots its saved default, or a one-time entry set with `grub-reboot`. The first entry is always the newest Gentoo kernel: `/etc/default/grub` sets `GRUB_TOP_LEVEL`, because ALARM's `vmlinuz-linux-aurora` in the shared `/boot` would otherwise sort first, and grub-mkconfig finds no initramfs for it.
+
+Reboot. The Mac tries Gentoo once. If Gentoo does not come up, power off and on: it boots ALARM.
 
 ## 5. After the first Gentoo boot
 
-1. In Gentoo: remove `M1N1_UPDATE_DISABLED=1` from `/etc/default/update-m1n1`, then run `sudo update-m1n1`. It writes Gentoo's Stage 2 to `m1n1/boot-ctxr.bin` as a trial.
-2. Reboot. Check `systemctl status aurora-stage2-commit`: it commits the trial once the boot succeeds. A boot that never commits is rolled back after 12 minutes.
-3. In ALARM: set `M1N1_UPDATE_DISABLED=1` in its `/etc/default/update-m1n1`. Only one OS may own Stage 2.
-4. When Gentoo is stable, ALARM's `root` subvolume can be deleted. Keep the GRUB entry until then.
+1. In Gentoo: run `/root/gentoo-setup.sh --commit-boot`, so GRUB boots Gentoo by default. To boot ALARM once later, run `grub-reboot aurora-alarm`.
+2. In Gentoo: remove `M1N1_UPDATE_DISABLED=1` from `/etc/default/update-m1n1`, then run `sudo update-m1n1`. It writes Gentoo's Stage 2 to `m1n1/boot-ctxr.bin` as a trial.
+3. Reboot. Check `systemctl status aurora-stage2-commit`: it commits the trial once the boot succeeds. A boot that never commits is rolled back after 12 minutes.
+4. In ALARM: set `M1N1_UPDATE_DISABLED=1` in its `/etc/default/update-m1n1`. Only one OS may own Stage 2.
+5. When Gentoo is stable, ALARM's `root` subvolume can be deleted. Keep the GRUB entry until then.
 
 Things to check on the first boot:
 
@@ -95,7 +99,19 @@ Things to check on the first boot:
 
 ## Recovering
 
-- **Gentoo does not boot:** choose Aurora ALARM in GRUB, fix Gentoo in the chroot (step 2 remounts it), or restore ALARM's boot loader: copy `EFI/aurora-alarm/BOOTAA64.EFI` back over `EFI/BOOT/BOOTAA64.EFI`.
+- **Gentoo does not boot, before `--commit-boot`:** power off and on; ALARM boots.
+- **Gentoo does not boot, after `--commit-boot`, and GRUB cannot reach ALARM:** restore ALARM's boot loader from macOS. Hold the power button at startup and choose macOS. In Terminal, `diskutil list` shows the Linux ESP as a small `EFI` (FAT32) partition beside the Linux partitions; mount it with `sudo diskutil mount diskXsY` and check that it holds `EFI/aurora-alarm`. Then `cp /Volumes/<ESP>/EFI/aurora-alarm/BOOTAA64.EFI /Volumes/<ESP>/EFI/BOOT/BOOTAA64.EFI` and restart. U-Boot starts Limine again, which boots ALARM without a keyboard. Do not touch any other EFI or APFS volume.
+- **Repairing Gentoo from ALARM:** mount Gentoo and enter the chroot. Do not re-run `install-from-alarm.sh`, which unpacks a new stage3.
+
+  ```sh
+  sudo mount -o subvol=gentoo,compress=zstd:1 /dev/mapper/root /mnt/gentoo   # unencrypted: ALARM's root device
+  sudo mount --bind /boot /mnt/gentoo/boot
+  sudo mount --bind /boot/efi /mnt/gentoo/boot/efi
+  for fs in proc sys dev run; do sudo mount --rbind /$fs /mnt/gentoo/$fs; sudo mount --make-rslave /mnt/gentoo/$fs; done
+  sudo chroot /mnt/gentoo /bin/bash
+  ```
+
+  After pulling a newer gentoo-aurora, copy `scripts/gentoo-setup.sh` to the chroot's `/root/` and `portage/package.use/aurora` to its `/etc/portage/package.use/`, then run `/root/gentoo-setup.sh --update-boot` to rewrite the boot settings, rebuild the initramfs and regenerate `grub.cfg`.
 - **A Stage 2 update breaks booting:** do nothing for 12 minutes, or power off. The uncommitted trial is withdrawn, and the previous Stage 2 boots.
 - **Nothing boots Linux:** hold the power button at startup and choose macOS. Re-run the Aurora Installer to repair the Linux boot loader.
 

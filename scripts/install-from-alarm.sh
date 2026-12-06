@@ -58,7 +58,7 @@ echo "root:  $root_dev (btrfs $root_uuid)"
 echo "boot:  $(findmnt -nro SOURCE /boot) (ext4 $boot_uuid)"
 echo "ESP:   $(findmnt -nro SOURCE /boot/efi) (vfat $efi_uuid)"
 if [[ $root_dev == /dev/mapper/* ]]; then
-    echo "note: the root is LUKS-encrypted; Gentoo's initramfs will need the crypt module"
+    echo "note: the root is LUKS-encrypted; gentoo-setup.sh sets Gentoo's initramfs up to unlock it"
 fi
 
 step "Creating btrfs subvolume '$SUBVOL'"

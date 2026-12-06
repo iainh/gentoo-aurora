@@ -13,7 +13,7 @@ Gentoo's Asahi route (UEFI-only environment, then a live USB) does not work on a
 | `docs/install.md` | The install procedure, step by step |
 | `portage/` | Portage configuration for the Mac: `make.conf` additions, masks, keywords, USE flags, `repos.conf` |
 | `scripts/install-from-alarm.sh` | From ALARM: create the `gentoo` subvolume, unpack a verified stage3, write fstab, copy the configuration, clone the overlay, mount the chroot |
-| `scripts/gentoo-setup.sh` | In the chroot: build the system; with `--take-over-boot`, make Gentoo's GRUB the boot loader |
+| `scripts/gentoo-setup.sh` | In the chroot: build the system; `--take-over-boot` makes Gentoo's GRUB the boot loader with a one-time trial boot, `--commit-boot` makes Gentoo the default, `--update-boot` rewrites the boot settings and rebuilds the initramfs |
 | `scripts/sync-pins.py` | Compare the overlay's pins with alarm-aurora's |
 | `scripts/manifest-dist.py` | Write Manifest DIST entries from local distfiles when Portage is not available |
 
