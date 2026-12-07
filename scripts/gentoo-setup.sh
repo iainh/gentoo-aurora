@@ -140,6 +140,9 @@ install_system() {
     systemd-firstboot --prompt-locale --prompt-timezone --prompt-hostname --prompt-root-password ||
         echo "systemd-firstboot: settings already present, kept"
     systemctl preset-all --preset-mode=enable-only
+    # Every user's sound server. Not a global preset-all: Gentoo ships no
+    # user preset policy, so that would enable every user unit installed.
+    systemctl --global enable pipewire.socket pipewire-pulse.socket wireplumber.service
 
     cat <<EOF
 
