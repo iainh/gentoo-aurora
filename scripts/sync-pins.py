@@ -41,6 +41,13 @@ def pkgbuild_value(text, name):
     return match[1] if match else None
 
 
+def aura_key(version):
+    """Sort key for aura versions such as 1.0.0b19; a release sorts after its betas."""
+    match = re.fullmatch(r'([\d.]+)(?:b(\d+))?', version)
+    release = tuple(int(part) for part in match[1].split('.'))
+    return release, (0, int(match[2])) if match[2] else (1, 0)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--overlay', type=Path,
@@ -70,13 +77,17 @@ def main():
         ('bindgen patches (kernel commit)', bindgen_path, variable(bindgen, 'AURORA_COMMIT'),
          sources['kernel-aurora']['commit']),
         ('aura version', aura_path, aura_pv, sources['aura']['version']),
-        ('aura the kernel needs', kernel_path, aura_pv, pkgbuild_value(linux_pkgbuild, '_aura_version')),
+        # linux-aurora depends on aura>=_aura_version, so any newer aura satisfies it.
+        ('aura the kernel needs', kernel_path, aura_pv, '>=' + pkgbuild_value(linux_pkgbuild, '_aura_version')),
         ('U-Boot commit', uboot_path, variable(uboot, 'UBOOT_COMMIT'), sources['uboot-aurora']['commit']),
         ('asahi-scripts', scripts_path, scripts_pv, alarm_scripts),
     ]
     drift = False
     for label, path, ours, theirs in rows:
-        same = ours == theirs
+        if theirs.startswith('>='):
+            same = aura_key(ours) >= aura_key(theirs[2:])
+        else:
+            same = ours == theirs
         drift |= not same
         mark = 'ok   ' if same else 'DRIFT'
         print(f'{mark} {label:32} overlay {ours}  alarm-aurora {theirs}  ({path.parent.name})')
