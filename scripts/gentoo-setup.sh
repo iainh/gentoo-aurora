@@ -57,16 +57,28 @@ configure_boot() {
     fi
     cat >> "$grub" <<EOF
 # aurora (gentoo-setup)
-GRUB_CMDLINE_LINUX="rootflags=subvol=$SUBVOL user4k=on console=tty0${luks:+ $luks}"
+# grub-mkconfig adds rootflags=subvol=$SUBVOL itself. quiet, loglevel=3 and
+# logo.nologo hide the kernel's messages and boot logos; splash shows Plymouth.
+GRUB_CMDLINE_LINUX="user4k=on console=tty0 quiet splash loglevel=3 rd.udev.log_level=3 logo.nologo${luks:+ $luks}"
 # The Mac's keyboard does not work in GRUB, so entries are chosen with
-# grub-set-default and grub-reboot, never from the menu.
+# grub-set-default and grub-reboot, never from the menu: skip it.
 GRUB_DEFAULT=saved
+GRUB_TIMEOUT=0
+GRUB_TIMEOUT_STYLE=hidden
 # ALARM's /boot/vmlinuz-linux-aurora sorts ahead of Gentoo's kernels, and
 # grub-mkconfig gives it no initramfs: make the newest Gentoo kernel the
 # first entry.
 GRUB_TOP_LEVEL=\$(ls -1 /boot/kernel-*-aurora-dist 2>/dev/null | sort -V | tail -n 1)
 # end aurora (gentoo-setup)
 EOF
+
+    step "Installing the Plymouth boot splash"
+    # The initramfs starts on simpledrm and appledrm replaces it a few seconds
+    # later, clearing the console and any password prompt on it. Plymouth
+    # follows the new display and redraws its prompt there. dracut adds
+    # Plymouth to the initramfs when it is installed.
+    emerge --noreplace sys-boot/plymouth
+    plymouth-set-default-theme spinner
 
     if [[ -n $luks ]]; then
         step "Preparing the initramfs to unlock ${luks##*=}"
