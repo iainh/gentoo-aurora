@@ -63,7 +63,7 @@ Create a user before leaving the chroot:
 useradd -m -G wheel,video,audio,input <name> && passwd <name>
 ```
 
-Check that `/boot` has `kernel-7.3.0-p20261205-aurora-dist` and `initramfs-7.3.0-p20261205-aurora-dist.img`, and that `lsinitrd` lists `asahi-firmware`, `aurora-display` and `aurora-early-kms`.
+Check that `/boot` has `kernel-7.3.0-p20261207-aurora-dist` and `initramfs-7.3.0-p20261207-aurora-dist.img`, and that `lsinitrd` lists `asahi-firmware`, `aurora-display` and `aurora-early-kms`.
 
 ## 4. Chroot: hand the boot loader to Gentoo
 
