@@ -129,6 +129,12 @@ install_system() {
     emerge --noreplace net-misc/networkmanager
     systemctl enable NetworkManager.service
 
+    step "Suspending to idle"
+    # The kernel defaults to deep sleep on the J616s, which still resets the
+    # Mac on entry or wake here. Remove this drop-in once deep sleep passes.
+    mkdir -p /etc/systemd/sleep.conf.d
+    printf '[Sleep]\nMemorySleepMode=s2idle\n' > /etc/systemd/sleep.conf.d/50-aurora-s2idle.conf
+
     step "Setting up the system"
     systemd-machine-id-setup
     systemd-firstboot --prompt-locale --prompt-timezone --prompt-hostname --prompt-root-password ||

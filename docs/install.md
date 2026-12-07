@@ -97,6 +97,8 @@ Things to check on the first boot:
 - Wi-Fi, the keyboard and the trackpad work.
 - `journalctl -b -u aurora-peripherals` is clean.
 
+Suspend uses s2idle for now. Deep sleep still resets this Mac on entry or wake, so `gentoo-setup.sh` writes `MemorySleepMode=s2idle` to `/etc/systemd/sleep.conf.d/50-aurora-s2idle.conf`. Delete that file to try deep sleep again.
+
 ## Recovering
 
 - **Gentoo does not boot, before `--commit-boot`:** power off and on; ALARM boots.
