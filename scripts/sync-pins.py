@@ -57,7 +57,7 @@ def main():
 
     sources = json.loads(fetch(args.ref, 'sources.json'))
     linux_pkgbuild = fetch(args.ref, 'packages/linux-aurora/PKGBUILD')
-    scripts_pkgbuild = fetch(args.ref, 'packages/asahi-scripts/PKGBUILD')
+    scripts_pkgbuild = fetch(args.ref, 'packages/update-aura/PKGBUILD')
     dtb_abi = fetch(args.ref, 'packages/linux-aurora/dtb-abi').strip()
 
     kernel_path, kernel = ebuild(args.overlay, 'sys-kernel/aurora-kernel')
@@ -80,7 +80,7 @@ def main():
         # linux-aurora depends on aura>=_aura_version, so any newer aura satisfies it.
         ('aura the kernel needs', kernel_path, aura_pv, '>=' + pkgbuild_value(linux_pkgbuild, '_aura_version')),
         ('U-Boot commit', uboot_path, variable(uboot, 'UBOOT_COMMIT'), sources['uboot-aurora']['commit']),
-        ('asahi-scripts', scripts_path, scripts_pv, alarm_scripts),
+        ('update-aura', scripts_path, scripts_pv, alarm_scripts),
     ]
     drift = False
     for label, path, ours, theirs in rows:
