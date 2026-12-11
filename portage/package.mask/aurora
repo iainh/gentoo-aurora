@@ -25,6 +25,9 @@ media-video/pipewire::gentoo
 media-libs/lsp-plugins::gentoo
 media-sound/alsa-utils::gentoo
 sys-power/upower::gentoo
+# With iwd, Aurora's NetworkManager waits for the first scan instead of failing
+# an activation requested before it.
+net-misc/networkmanager::gentoo
 # Aurora's libfprint reports a full sensor store; a stock fprintd would answer
 # by deleting a print that may belong to macOS.
 sys-auth/libfprint::gentoo

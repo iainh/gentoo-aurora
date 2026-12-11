@@ -25,3 +25,9 @@ media-libs/mesa vulkan
 
 # aurora-sep[sk] and aurora-fido: SSH keys held by the Secure Enclave.
 net-misc/openssh security-key
+
+# iwd instead of wpa_supplicant for Wi-Fi: it scans the channels it last saw a
+# known network on first, so reconnecting after boot or wake skips the
+# 4.5-second full scan on the Broadcom radio. The flag also installs
+# conf.d/iwd.conf with wifi.backend=iwd.
+net-misc/networkmanager iwd

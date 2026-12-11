@@ -55,7 +55,7 @@ This:
 2. Sets `M1N1_UPDATE_DISABLED=1` in `/etc/default/update-m1n1`. While ALARM owns the boot, Gentoo must not write Stage 2. Gentoo's kernel is the same Aurora commit as ALARM's, so ALARM's Stage 2 already carries the right device tree.
 3. Installs GRUB and adds `rootflags=subvol=gentoo user4k=on console=tty0` to `/etc/default/grub`.
 4. Installs `sys-apps/aurora-meta`: the Aurora kernel (also a long build), aura, U-Boot, aurora-scripts and linux-firmware, plus by default Aurora's Mesa, audio stack and UPower. Add `bless` and `touchid` to its USE flags for aurora-bless and Touch ID; Touch ID's PAM lines are a manual step its postinst explains. installkernel runs dracut and grub-mkconfig. ALARM's `/boot/grub/grub.cfg` is kept as `grub.cfg.alarm` and put back afterwards, so ALARM still boots as before.
-5. Installs NetworkManager, and runs `systemd-firstboot` (locale, timezone, hostname, root password) and the unit presets. The presets enable `aurora-stage2-commit`, `aurora-stage2-guard.timer` and `aurora-peripherals`. It also enables PipeWire, pipewire-pulse and WirePlumber for every user (`systemctl --global enable`).
+5. Installs Aurora's NetworkManager with iwd for Wi-Fi, and runs `systemd-firstboot` (locale, timezone, hostname, root password) and the unit presets. The presets enable `aurora-stage2-commit`, `aurora-stage2-guard.timer` and `aurora-peripherals`. It also enables PipeWire, pipewire-pulse and WirePlumber for every user (`systemctl --global enable`).
 
 Create a user before leaving the chroot:
 
