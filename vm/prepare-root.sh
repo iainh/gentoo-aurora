@@ -76,6 +76,7 @@ for dir in package.mask package.accept_keywords package.use package.license repo
     cp "$tooling/portage/$dir/"* "$portage/$dir/"
 done
 cp -r "$tooling/portage/patches" "$portage/"
+install -Dm644 -t "$target/etc/fonts/conf.d" "$tooling"/fonts/*.conf
 # The overlay comes from the host checkout (sync-overlay.sh), not from git.
 sed -i 's/^auto-sync = yes$/auto-sync = no/' "$portage/repos.conf/aurora.conf"
 grep -q 'aurora (gentoo-aurora)' "$portage/make.conf" || {

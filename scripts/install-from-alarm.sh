@@ -117,6 +117,7 @@ for dir in package.mask package.accept_keywords package.use package.license repo
     cp "$HERE/portage/$dir/"* "$portage/$dir/"
 done
 cp -r "$HERE/portage/patches" "$portage/"
+install -Dm644 -t "$TARGET/etc/fonts/conf.d" "$HERE"/fonts/*.conf
 grep -q 'aurora (gentoo-aurora)' "$portage/make.conf" || {
     printf '\n# aurora (gentoo-aurora)\n'
     cat "$HERE/portage/make.conf.aurora"
