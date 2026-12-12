@@ -116,6 +116,7 @@ for dir in package.mask package.accept_keywords package.use package.license repo
     mkdir -p "$portage/$dir"
     cp "$HERE/portage/$dir/"* "$portage/$dir/"
 done
+cp -r "$HERE/portage/patches" "$portage/"
 grep -q 'aurora (gentoo-aurora)' "$portage/make.conf" || {
     printf '\n# aurora (gentoo-aurora)\n'
     cat "$HERE/portage/make.conf.aurora"

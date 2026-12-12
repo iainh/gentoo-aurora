@@ -21,6 +21,7 @@ for dir in package.mask package.accept_keywords package.use package.license repo
     mkdir -p "$portage/$dir"
     cp "$tooling/portage/$dir/"* "$portage/$dir/"
 done
+cp -r "$tooling/portage/patches" "$portage/"
 # The overlay comes from the host checkout, not from git.
 sed -i 's/^auto-sync = yes$/auto-sync = no/' "$portage/repos.conf/aurora.conf"
 
