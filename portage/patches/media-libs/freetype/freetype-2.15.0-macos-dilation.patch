@@ -14,20 +14,61 @@ https://jamesbox.exe.xyz/artifacts/macos-font-smoothing/spec.md.
 
 The smooth renderer dilates a copy of the slot's outline, so the slot
 keeps the loaded outline, and the dilation sees the final device-space
-outline including any subpixel shift the caller applied.  FreeType does
-not know the text colour, so the bucket is a library property:
+outline including any subpixel shift the caller applied.
+
+FreeType does not know the text colour, so the caller chooses the
+bucket.  A library default comes from the `smooth:dilation' property:
 
   FREETYPE_PROPERTIES=smooth:dilation=0   dark text (the default)
   FREETYPE_PROPERTIES=smooth:dilation=4   white text
-  FREETYPE_PROPERTIES=smooth:dilation=-1  off
+  FREETYPE_PROPERTIES=smooth:dilation=-1  off everywhere
 
-or FT_Property_Set(library, "smooth", "dilation", &bucket).  Only
-glyphs drawn through FT_Render_Glyph or FT_LOAD_RENDER are dilated;
-callers that rasterize with FT_Outline_Render or FT_Outline_Get_Bitmap
-are not.
+Callers that know the colour set the bucket per face with
+FT_Face_Properties and the new FT_PARAM_TAG_DILATION tag before
+rendering (-1 turns dilation off for that face, NULL returns to the
+library default).  When the library property is -1, no face is
+dilated, so it stays a global off switch.
 
+Only glyphs drawn through FT_Render_Glyph or FT_LOAD_RENDER are
+dilated; callers that rasterize with FT_Outline_Render or
+FT_Outline_Get_Bitmap are not.
+
+diff --git a/include/freetype/ftparams.h b/include/freetype/ftparams.h
+index 3f6af86..08422d5 100644
+--- a/include/freetype/ftparams.h
++++ b/include/freetype/ftparams.h
+@@ -186,6 +186,29 @@ FT_BEGIN_HEADER
+           FT_MAKE_TAG( 'd', 'a', 'r', 'k' )
+ 
+ 
++  /**************************************************************************
++   *
++   * @enum:
++   *   FT_PARAM_TAG_DILATION
++   *
++   * @description:
++   *   An @FT_Parameter tag to be used with @FT_Face_Properties.  The
++   *   corresponding FT_Int argument selects the smooth renderer's
++   *   macOS-style outline dilation for this face: 0 to 4 is the luminance
++   *   bucket of the text colour (0 for black, 4 for white), -1 turns
++   *   dilation off.  A NULL argument returns to the library's
++   *   `smooth:dilation' property.  When that property is -1, no face is
++   *   dilated, so the property stays a global off switch.
++   *
++   *   Set it before @FT_Render_Glyph or @FT_Load_Glyph with
++   *   @FT_LOAD_RENDER; it only affects outline glyphs rendered by the
++   *   `smooth' renderer.
++   *
++   */
++#define FT_PARAM_TAG_DILATION \
++          FT_MAKE_TAG( 'd', 'i', 'l', 'a' )
++
++
+   /**************************************************************************
+    *
+    * @enum:
 diff --git a/include/freetype/internal/ftobjs.h b/include/freetype/internal/ftobjs.h
-index f97262f..1868f14 100644
+index f97262f..98436d5 100644
 --- a/include/freetype/internal/ftobjs.h
 +++ b/include/freetype/internal/ftobjs.h
 @@ -57,6 +57,9 @@ FT_BEGIN_HEADER
@@ -40,24 +81,71 @@ index f97262f..1868f14 100644
  #ifndef NULL
  #define NULL  (void*)0
  #endif
-@@ -918,6 +921,12 @@ FT_BEGIN_HEADER
+@@ -386,6 +389,10 @@ FT_BEGIN_HEADER
+     FT_Char              no_stem_darkening;
+     FT_Int32             random_seed;
+ 
++    /* FT_PARAM_TAG_DILATION: -2 uses the library's `smooth:dilation', */
++    /* -1 turns dilation off, 0 to 4 select a luminance bucket          */
++    FT_Char              dilation;
++
+     FT_Int  refcount;
+ 
+   } FT_Face_InternalRec;
+@@ -918,6 +925,13 @@ FT_BEGIN_HEADER
  
      FT_Int             refcount;
  
 +    /* Outline dilation in the `smooth' renderer, after macOS's font   */
 +    /* smoothing: -1 turns it off; 0 to 4 select the ink luminance     */
 +    /* bucket (0 for dark text, 4 for white).  Set it with the          */
-+    /* `smooth:dilation' property.                                      */
++    /* `smooth:dilation' property; a face's FT_PARAM_TAG_DILATION       */
++    /* overrides the bucket unless this is -1.                          */
 +    FT_Int             dilation;
 +
    } FT_LibraryRec;
  
  
 diff --git a/src/base/ftobjs.c b/src/base/ftobjs.c
-index acefdf4..32548f1 100644
+index acefdf4..c99ad13 100644
 --- a/src/base/ftobjs.c
 +++ b/src/base/ftobjs.c
-@@ -5527,6 +5527,8 @@
+@@ -1580,6 +1580,7 @@
+ #endif
+ 
+     face->internal->random_seed = -1;
++    face->internal->dilation    = -2;
+ 
+     if ( clazz->init_face )
+       error = clazz->init_face( *astream,
+@@ -4092,6 +4093,26 @@
+           face->internal->random_seed = -1;
+         }
+       }
++      else if ( properties->tag == FT_PARAM_TAG_DILATION )
++      {
++        if ( properties->data )
++        {
++          FT_Int  dilation = *( (FT_Int*)properties->data );
++
++
++          if ( dilation < -1 || dilation > 4 )
++          {
++            error = FT_THROW( Invalid_Argument );
++            goto Exit;
++          }
++          face->internal->dilation = (FT_Char)dilation;
++        }
++        else
++        {
++          /* use the library's `smooth:dilation' */
++          face->internal->dilation = -2;
++        }
++      }
+       else
+       {
+         error = FT_THROW( Invalid_Argument );
+@@ -5527,6 +5548,8 @@
  
      library->refcount = 1;
  
@@ -67,7 +155,7 @@ index acefdf4..32548f1 100644
      *alibrary = library;
  
 diff --git a/src/smooth/ftsmooth.c b/src/smooth/ftsmooth.c
-index f5a3de6..e7ef68c 100644
+index f5a3de6..a51d22d 100644
 --- a/src/smooth/ftsmooth.c
 +++ b/src/smooth/ftsmooth.c
 @@ -19,6 +19,7 @@
@@ -590,14 +678,22 @@ index f5a3de6..e7ef68c 100644
  
      /* check glyph image format */
      if ( slot->format != render->glyph_format )
-@@ -589,6 +1087,17 @@
+@@ -589,6 +1087,25 @@
        goto Exit;
      }
  
 +    /* render a dilated copy; the slot keeps the loaded outline */
 +    if ( render->root.library->dilation >= 0 )
 +    {
-+      ft_smooth_dilate( slot, render->root.library->dilation, &dilated );
++      FT_Int  bucket = render->root.library->dilation;
++
++
++      /* a face's FT_PARAM_TAG_DILATION overrides the library default */
++      if ( slot->face && slot->face->internal->dilation > -2 )
++        bucket = slot->face->internal->dilation;
++
++      if ( bucket >= 0 )
++        ft_smooth_dilate( slot, bucket, &dilated );
 +      if ( dilated.n_points )
 +      {
 +        loaded   = *outline;
@@ -608,7 +704,7 @@ index f5a3de6..e7ef68c 100644
      /* release old bitmap buffer */
      if ( slot->internal->flags & FT_GLYPH_OWN_BITMAP )
      {
-@@ -662,10 +1171,94 @@
+@@ -662,10 +1179,94 @@
      if ( x_shift || y_shift )
        FT_Outline_Translate( outline, -x_shift, -y_shift );
  
@@ -703,7 +799,7 @@ index f5a3de6..e7ef68c 100644
    FT_DEFINE_RENDERER(
      ft_smooth_renderer_class,
  
-@@ -680,7 +1273,7 @@
+@@ -680,7 +1281,7 @@
  
        (FT_Module_Constructor)ft_smooth_init,  /* module_init   */
        (FT_Module_Destructor) NULL,            /* module_done   */

@@ -1,18 +1,23 @@
 Rasterize glyphs through FreeType's dilating smooth renderer
 
-The gentoo-aurora FreeType patch adds a `smooth:dilation' property: the
-smooth renderer then thickens outlines the way macOS font smoothing
-does, growing glyphs by up to 0.3 px at the sides and 0.6 px at the top.
-Only FT_Render_Glyph applies it.
+The gentoo-aurora FreeType patch thickens outlines in the smooth
+renderer the way macOS font smoothing does, growing glyphs by up to
+0.3 px at the sides and 0.6 px at the top.  Only FT_Render_Glyph
+applies it, and how much depends on the text colour, which FreeType
+learns per face from FT_PARAM_TAG_DILATION.
+
+WebRender: when dilation is on, key grayscale and subpixel glyphs by
+the text colour's luminance bucket (its linear-sRGB luminance rounded
+to a quarter, as macOS does) instead of dropping the colour, pass the
+bucket to the face before rendering, and pad glyph boxes so the
+dilated ink is not clipped.  With gamma preblending on (off by default
+on desktop Linux) the bucket comes from the preblend colour instead.
 
 Skia drew grayscale (A8) glyphs with FT_Outline_Get_Bitmap, which skips
-the renderer. When the property is on, render the slot with
+the renderer.  When dilation is on, render the slot with
 FT_Render_Glyph and copy its bitmap into the mask instead, and pad A8
-and LCD glyph bounds by a pixel at the sides and top so the dilated
-ink is not clipped.
-
-WebRender already renders with FT_Render_Glyph; pad its glyph boxes the
-same way when the property is on.
+and LCD glyph bounds the same way.  Skia uses the library's default
+bucket.
 
 With an unpatched FreeType the property lookup fails and both paths
 behave as before.
@@ -112,47 +117,75 @@ index 942afdf..902b553 100644
      bool generateFacePath(FT_Face, SkGlyphID, LoadGlyphFlags, SkPathBuilder*) const;
  };
 diff --git a/gfx/wr/wr_glyph_rasterizer/src/platform/unix/font.rs b/gfx/wr/wr_glyph_rasterizer/src/platform/unix/font.rs
-index b03bf8f..3e254b5 100644
+index b03bf8f..00984ad 100644
 --- a/gfx/wr/wr_glyph_rasterizer/src/platform/unix/font.rs
 +++ b/gfx/wr/wr_glyph_rasterizer/src/platform/unix/font.rs
-@@ -33,7 +33,13 @@ use std::{cmp, mem, ptr, slice};
+@@ -33,7 +33,58 @@ use std::{cmp, mem, ptr, slice};
  use std::cmp::max;
  use std::ffi::CString;
  use std::sync::{Arc, Condvar, Mutex, MutexGuard};
-+use std::sync::atomic::{AtomicBool, Ordering};
-+use freetype::freetype::FT_Property_Get;
++use freetype::freetype::{FT_Parameter_, FT_Property_Get};
  
-+// Whether FreeType's smooth renderer dilates outlines like macOS font smoothing
-+// (the `smooth:dilation' property of a patched FreeType). Set when the library
-+// is created, which happens before any glyph is measured.
-+static FT_DILATES: AtomicBool = AtomicBool::new(false);
++extern "C" {
++    fn FT_Face_Properties(face: FT_Face, num_properties: FT_UInt,
++                          properties: *mut FT_Parameter_) -> FT_Error;
++}
++
++// FT_PARAM_TAG_DILATION ('dila') of a FreeType with macOS-style dilation.
++const FT_PARAM_TAG_DILATION: FT_ULong =
++    (b'd' as FT_ULong) << 24 | (b'i' as FT_ULong) << 16 | (b'l' as FT_ULong) << 8 | b'a' as FT_ULong;
++
++lazy_static! {
++    // Whether FreeType's smooth renderer dilates outlines like macOS font
++    // smoothing (its `smooth:dilation' property, which FREETYPE_PROPERTIES
++    // sets for every library). Asked of a library of its own, so it is
++    // known before the first font is prepared.
++    static ref FT_DILATES: bool = unsafe {
++        let mut lib: FT_Library = ptr::null_mut();
++        let mut dilation: std::os::raw::c_int = -1;
++        if succeeded(FT_Init_FreeType(&mut lib)) {
++            let found = FT_Property_Get(
++                lib,
++                b"smooth\0".as_ptr() as *const FT_String,
++                b"dilation\0".as_ptr() as *const FT_String,
++                &mut dilation as *mut _ as *mut std::os::raw::c_void,
++            );
++            FT_Done_FreeType(lib);
++            if !succeeded(found) {
++                dilation = -1;
++            }
++        }
++        dilation >= 0
++    };
++}
++
++// macOS picks the dilation from the text colour's linear-sRGB luminance,
++// rounded to a quarter: 0 for black to 4 for white.
++fn dilation_bucket(color: ColorU) -> i32 {
++    fn linear(v: u8) -> f64 {
++        let v = v as f64 / 255.0;
++        if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
++    }
++    let y = 0.2126 * linear(color.r) + 0.7152 * linear(color.g) + 0.0722 * linear(color.b);
++    ((4.0 * y).round() as i32).clamp(0, 4)
++}
++
++// One grey per bucket, at the bucket's centre, so glyphs are cached per bucket.
++fn dilation_bucket_color(color: ColorU) -> ColorU {
++    const GREYS: [u8; 5] = [0, 137, 188, 225, 255];
++    let g = GREYS[dilation_bucket(color) as usize];
++    ColorU::new(g, g, g, 0xFF)
++}
  
  // These constants are not present in the freetype
  // bindings due to bindgen not handling the way
-@@ -196,6 +202,16 @@ impl FontCache {
-         if succeeded(result) {
-             // Ensure the library uses the default LCD filter initially.
-             unsafe { FT_Library_SetLcdFilter(lib, FT_LcdFilter::FT_LCD_FILTER_DEFAULT) };
-+            let mut dilation: std::os::raw::c_int = -1;
-+            let found = unsafe {
-+                FT_Property_Get(
-+                    lib,
-+                    b"smooth\0".as_ptr() as *const FT_String,
-+                    b"dilation\0".as_ptr() as *const FT_String,
-+                    &mut dilation as *mut _ as *mut std::os::raw::c_void,
-+                )
-+            };
-+            FT_DILATES.store(succeeded(found) && dilation >= 0, Ordering::Relaxed);
-         } else {
-             panic!("Failed to initialize FreeType - {}", result)
-         }
-@@ -653,6 +669,13 @@ impl FontContext {
+@@ -653,6 +704,13 @@ impl FontContext {
                  cbox.xMax += padding;
              }
          }
 +        // The smooth renderer's dilation grows glyphs by up to 0.3 px at the
 +        // sides and 0.6 px at the top.
-+        if font.render_mode != FontRenderMode::Mono && FT_DILATES.load(Ordering::Relaxed) {
++        if font.render_mode != FontRenderMode::Mono && *FT_DILATES {
 +            cbox.xMin -= 64;
 +            cbox.xMax += 64;
 +            cbox.yMax += 64;
@@ -160,3 +193,47 @@ index b03bf8f..3e254b5 100644
      }
  
      // Get the bounding box for a glyph, accounting for sub-pixel positioning.
+@@ -825,6 +883,9 @@ impl FontContext {
+             FontRenderMode::Alpha => {
+                 if preblend_enabled {
+                     font.color = font.color.luminance_color().quantize();
++                } else if *FT_DILATES {
++                    // Only the dilation bucket depends on the color.
++                    font.color = dilation_bucket_color(font.color);
+                 } else {
+                     // Color is unused if there is no preblend.
+                     font.color = ColorU::new(0xFF, 0xFF, 0xFF, 0xFF);
+@@ -833,12 +894,16 @@ impl FontContext {
+             FontRenderMode::Subpixel => {
+                 if preblend_enabled {
+                     font.color = font.color.quantize();
++                } else if *FT_DILATES {
++                    font.color = dilation_bucket_color(font.color);
+                 } else {
+                     // Color is unused if there is no preblend.
+                     font.color = ColorU::new(0xFF, 0xFF, 0xFF, 0xFF);
+                 }
+             }
+         }
++        // With preblend the bucket comes from the preblend color, which is
++        // quantized less finely, so it can differ near bucket edges.
+     }
+ 
+     fn rasterize_glyph_outline(
+@@ -877,6 +942,16 @@ impl FontContext {
+                 FT_Render_Mode::FT_RENDER_MODE_LCD
+             },
+         };
++        if render_mode != FT_Render_Mode::FT_RENDER_MODE_MONO && *FT_DILATES {
++            // The face is locked while it renders, so the bucket cannot leak
++            // into another font instance's glyphs.
++            let mut bucket: std::os::raw::c_int = dilation_bucket(font.color);
++            let mut param = FT_Parameter_ {
++                tag: FT_PARAM_TAG_DILATION,
++                data: &mut bucket as *mut _ as *mut std::os::raw::c_void,
++            };
++            unsafe { FT_Face_Properties((*slot).face, 1, &mut param) };
++        }
+         let result = unsafe { FT_Render_Glyph(slot, render_mode) };
+         if !succeeded(result) {
+             error!("Unable to rasterize");
