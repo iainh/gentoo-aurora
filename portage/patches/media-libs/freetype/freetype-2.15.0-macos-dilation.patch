@@ -1,4 +1,4 @@
-Dilate glyph outlines in the smooth renderer like macOS font smoothing
+Dilate and hint glyph outlines in the smooth renderer like macOS
 
 CoreGraphics thickens text before scan conversion: each line and each
 x- and y-monotonic cubic piece of the outline moves by the signs of its
@@ -11,6 +11,13 @@ where bucket (0 to 4) is the ink's linear-sRGB luminance rounded to a
 quarter.  The algorithm and constants follow the reconstruction of
 macOS 15.3 at
 https://jamesbox.exe.xyz/artifacts/macos-font-smoothing/spec.md.
+
+At integer sizes from 7 to 18 px, CoreGraphics then runs every y
+coordinate through a piecewise-linear map that snaps the top of `o'
+(x-height) and `X' (cap height) to whole pixels.  It hints only
+TrueType faces whose `post' table names those glyphs, only with an
+axis-aligned isotropic em and no vertical phase; so does this.  The
+glyph tops are read once per face and variation instance.
 
 The smooth renderer dilates a copy of the slot's outline, so the slot
 keeps the loaded outline, and the dilation sees the final device-space
@@ -27,10 +34,10 @@ Callers that know the colour set the bucket per face with
 FT_Face_Properties and the new FT_PARAM_TAG_DILATION tag before
 rendering (-1 turns dilation off for that face, NULL returns to the
 library default).  When the library property is -1, no face is
-dilated, so it stays a global off switch.
+dilated or hinted, so it stays a global off switch.
 
 Only glyphs drawn through FT_Render_Glyph or FT_LOAD_RENDER are
-dilated; callers that rasterize with FT_Outline_Render or
+affected; callers that rasterize with FT_Outline_Render or
 FT_Outline_Get_Bitmap are not.
 
 diff --git a/include/freetype/ftparams.h b/include/freetype/ftparams.h
@@ -68,7 +75,7 @@ index 3f6af86..08422d5 100644
     *
     * @enum:
 diff --git a/include/freetype/internal/ftobjs.h b/include/freetype/internal/ftobjs.h
-index f97262f..98436d5 100644
+index f97262f..79b94a0 100644
 --- a/include/freetype/internal/ftobjs.h
 +++ b/include/freetype/internal/ftobjs.h
 @@ -57,6 +57,9 @@ FT_BEGIN_HEADER
@@ -81,7 +88,7 @@ index f97262f..98436d5 100644
  #ifndef NULL
  #define NULL  (void*)0
  #endif
-@@ -386,6 +389,10 @@ FT_BEGIN_HEADER
+@@ -386,6 +389,20 @@ FT_BEGIN_HEADER
      FT_Char              no_stem_darkening;
      FT_Int32             random_seed;
  
@@ -89,10 +96,20 @@ index f97262f..98436d5 100644
 +    /* -1 turns dilation off, 0 to 4 select a luminance bucket          */
 +    FT_Char              dilation;
 +
++    /* The smooth renderer's small-size hinter: the tops of 'o' and 'X' */
++    /* and the stem height in font units, for the variation coordinates */
++    /* in `hint_coords'.  `hint_state' is 0 until they are read, 1 when */
++    /* the face can be hinted, and -1 when it cannot.                   */
++    FT_Char              hint_state;
++    FT_Pos               hint_o;
++    FT_Pos               hint_x;
++    FT_Pos               hint_stem;
++    FT_Fixed             hint_coords[16];
++
      FT_Int  refcount;
  
    } FT_Face_InternalRec;
-@@ -918,6 +925,13 @@ FT_BEGIN_HEADER
+@@ -918,6 +935,13 @@ FT_BEGIN_HEADER
  
      FT_Int             refcount;
  
@@ -155,18 +172,19 @@ index acefdf4..c99ad13 100644
      *alibrary = library;
  
 diff --git a/src/smooth/ftsmooth.c b/src/smooth/ftsmooth.c
-index f5a3de6..a51d22d 100644
+index f5a3de6..3f9ea06 100644
 --- a/src/smooth/ftsmooth.c
 +++ b/src/smooth/ftsmooth.c
-@@ -19,6 +19,7 @@
+@@ -19,6 +19,8 @@
  #include <freetype/internal/ftdebug.h>
  #include <freetype/internal/ftobjs.h>
  #include <freetype/ftoutln.h>
++#include <freetype/ftmm.h>
 +#include <freetype/internal/services/svprop.h>
  #include "ftsmooth.h"
  #include "ftgrays.h"
  
-@@ -558,6 +559,499 @@
+@@ -558,6 +560,748 @@
  
  #undef SCALE
  
@@ -205,7 +223,252 @@ index f5a3de6..a51d22d 100644
 +    double          first[2];
 +    FT_Bool         started;
 +
++    FT_Bool         hinted;
++    double          hint[11];   /* see ft_smooth_hint_eval */
++
 +  } SmoothDilator;
++
++
++  /**************************************************************************
++   *
++   * CoreGraphics' small-size y autohinter, after the same reconstruction.
++   * At integer ppem 7 to 18, with an isotropic, axis-aligned em and no
++   * vertical phase, every y coordinate of the dilated outline goes through
++   * a piecewise-linear map that snaps the top of `o' (x-height) and of `X'
++   * (cap height) to whole pixels.  Like CoreGraphics, it hints only
++   * TrueType faces whose `post' table names those two glyphs.
++   */
++
++  static double
++  hint_slope( double  a,
++              double  b )
++  {
++    return b == 0 ? 0 : a / b;
++  }
++
++
++  /* The map for radius `d' and targets `xt0' (x-height) and `ct0' (cap   */
++  /* height) as [-d, a, b, B, c, C, e, E, l, m, u] in the reference's     */
++  /* names.  `m' holds units per em, 'o' top, 'X' top, font yMax, stemH. */
++  static void
++  ft_smooth_hint_eval( const double*  m,
++                       double         s,
++                       double         d,
++                       double         xt0,
++                       double         ct0,
++                       double*        v )
++  {
++    double  stem = m[4] == 0 ? m[2] : m[4];
++    double  lo, x, xt, cap, ct, middle, mt, top, s1, s2, s3;
++
++
++    if ( stem > m[1] * 0.333 )
++      stem = m[1] * 0.333;
++    if ( stem > ( m[2] - m[1] ) * 0.5 )
++      stem = ( m[2] - m[1] ) * 0.5;
++    stem *= s;
++
++    lo     = stem + d;
++    x      = m[1] * s + d;
++    xt     = xt0 - d;
++    cap    = m[2] * s + d;
++    ct     = ct0 - d;
++    middle = m[2] * s - stem - d;
++    mt     = ct - stem - 2 * d;
++    top    = m[3] * s + d;
++
++    s1 = hint_slope( xt - lo, x - lo );
++    s2 = hint_slope( mt - xt, middle - x );
++    s3 = hint_slope( top - ct, top - cap );
++
++    /* a cap height that would squash the middle band is not snapped */
++    if ( s2 < 0.75 || s2 - s1 > 0.3 )
++    {
++      ct = cap;
++      mt = cap - stem - 2 * d;
++      s2 = hint_slope( mt - xt, middle - x );
++      s3 = 1;
++    }
++
++    v[0]  = -d;
++    v[1]  = lo;
++    v[2]  = x;
++    v[3]  = xt;
++    v[4]  = middle;
++    v[5]  = mt;
++    v[6]  = cap;
++    v[7]  = ct;
++    v[8]  = s1;
++    v[9]  = s2;
++    v[10] = s3;
++  }
++
++
++  static double
++  ft_smooth_hint_apply( const double*  v,
++                        double         y )
++  {
++    if ( y < v[1] )
++      return y;
++    if ( y <= v[2] )
++      return v[1] + ( y - v[1] ) * v[8];
++    if ( y <= v[4] )
++      return v[3] + ( y - v[2] ) * v[9];
++    if ( y <= v[6] )
++      return y + ( v[5] - v[4] );
++    return v[7] + ( y - v[6] ) * v[10];
++  }
++
++
++  /* Top of glyph `name' in font units, or -1 when the face has none. */
++  static FT_Pos
++  ft_smooth_hint_top( FT_Face           face,
++                      const FT_String*  name )
++  {
++    FT_UInt       index = FT_Get_Name_Index( face, name );
++    FT_GlyphSlot  slot;
++    FT_BBox       cbox;
++    FT_Pos        top   = -1;
++
++
++    /* a slot of its own leaves the one being rendered alone */
++    if ( !index || FT_New_GlyphSlot( face, &slot ) )
++      return -1;
++
++    if ( !FT_Load_Glyph( face, index, FT_LOAD_NO_SCALE           |
++                                      FT_LOAD_IGNORE_TRANSFORM   |
++                                      FT_LOAD_NO_BITMAP          ) &&
++         slot->format == FT_GLYPH_FORMAT_OUTLINE                  &&
++         slot->outline.n_points                                   )
++    {
++      FT_Outline_Get_CBox( &slot->outline, &cbox );
++      top = cbox.yMax;
++    }
++
++    FT_Done_GlyphSlot( slot );
++
++    return top;
++  }
++
++
++  /* Read or refresh the face's hinting metrics; FALSE when not hinted. */
++  static FT_Bool
++  ft_smooth_hint_metrics( FT_Face  face )
++  {
++    FT_Face_Internal  internal = face->internal;
++    const char*       ps;
++
++
++    if ( FT_HAS_MULTIPLE_MASTERS( face ) )
++    {
++      FT_Fixed  coords[16];
++
++
++      FT_ZERO( &coords );
++      if ( !FT_Get_Var_Blend_Coordinates( face, 16, coords ) &&
++           ft_memcmp( coords, internal->hint_coords, sizeof ( coords ) ) )
++      {
++        FT_MEM_COPY( internal->hint_coords, coords, sizeof ( coords ) );
++        internal->hint_state = 0;
++      }
++    }
++
++    if ( internal->hint_state )
++      return internal->hint_state > 0;
++
++    internal->hint_state = -1;
++
++    if ( ft_strcmp( face->driver->root.clazz->module_name, "truetype" ) )
++      return FALSE;
++
++    internal->hint_o = ft_smooth_hint_top( face, "o" );
++    internal->hint_x = ft_smooth_hint_top( face, "X" );
++    if ( internal->hint_o <= 0                      ||
++         internal->hint_x <= 0                      ||
++         internal->hint_o == internal->hint_x       )
++      return FALSE;
++
++    /* CoreGraphics' descriptor stemH, which no table holds: these are */
++    /* the faces measured on macOS 15.3; other TrueType faces report 0 */
++    ps                  = FT_Get_Postscript_Name( face );
++    internal->hint_stem = 0;
++    if ( ps && !ft_strncmp( ps, ".SFNS", 5 ) )
++      internal->hint_stem = 79;
++    else if ( ps && !ft_strcmp( ps, "Helvetica" ) )
++      internal->hint_stem = 85;
++
++    internal->hint_state = 1;
++
++    return TRUE;
++  }
++
++
++  /* Set up `dl->hint' for this glyph; leaves `dl->hinted' FALSE when */
++  /* CoreGraphics would not hint it.                                  */
++  static void
++  ft_smooth_hint( SmoothDilator*  dl,
++                  FT_Face         face )
++  {
++    FT_Face_Internal  internal = face->internal;
++    FT_Size_Metrics*  sm       = &face->size->metrics;
++    double            m[5], ppem, s, r, xt, ct, px, pc;
++
++
++    /* no em matrix, no vertical phase, isotropic integer ppem 7 to 18 */
++    if ( ( internal->transform_flags & 1 )      ||
++         ( internal->transform_delta.y & 63 )   ||
++         sm->x_scale != sm->y_scale             ||
++         sm->y_ppem < 7 || sm->y_ppem > 18      )
++      return;
++
++    ppem = FT_MulFix( face->units_per_EM, sm->y_scale ) / 64.0;
++    if ( ppem - sm->y_ppem > 1 / 64.0 || sm->y_ppem - ppem > 1 / 64.0 )
++      return;
++    ppem = sm->y_ppem;
++
++    if ( !ft_smooth_hint_metrics( face ) )
++      return;
++
++    m[0] = face->units_per_EM;
++    m[1] = internal->hint_o;
++    m[2] = internal->hint_x;
++    m[3] = face->bbox.yMax;
++    m[4] = internal->hint_stem;
++
++    s = ppem / m[0];
++    r = ppem * 0.015125 < 0.3 ? ppem * 0.015125 : 0.3;
++
++    /* targets are chosen at a radius that does not depend on the ink */
++    xt = (double)(FT_Long)( m[1] * s + 2 * r + 0.5 );
++    ct = (double)(FT_Long)( m[2] * s + 2 * r + 0.5 );
++    px = (double)(FT_Long)( m[1] * s + 0.5 );
++    pc = (double)(FT_Long)( m[2] * s + 0.5 );
++    if ( px != xt )
++    {
++      double  cost[2] = { 0, 0 };
++      double  v[11];
++      int     k;
++
++
++      for ( k = 0; k < 2; k++ )
++      {
++        ft_smooth_hint_eval( m, s, r, k ? px : xt, k ? pc : ct, v );
++        cost[k] += ( v[8] < 1 ? 1 - v[8] : v[8] - 1 ) +
++                   ( v[9] < 1 ? 1 - v[9] : v[9] - 1 );
++        ft_smooth_hint_eval( m, s, 0, k ? px : xt, k ? pc : ct, v );
++        cost[k] += ( v[8] < 1 ? 1 - v[8] : v[8] - 1 ) +
++                   ( v[9] < 1 ? 1 - v[9] : v[9] - 1 );
++      }
++      if ( cost[0] > cost[1] )
++      {
++        xt = px;
++        ct = pc;
++      }
++    }
++
++    ft_smooth_hint_eval( m, s, dl->d, xt, ct, dl->hint );
++    dl->hinted = !( m[1] / m[2] > 0.85 && dl->hint[9] < 0.33 );
++  }
 +
 +
 +  static FT_Pos
@@ -224,7 +487,9 @@ index f5a3de6..a51d22d 100644
 +    FT_Memory  memory = dl->memory;
 +    FT_Error   error;
 +    FT_Pos     px     = dilator_round( x );
-+    FT_Pos     py     = dilator_round( y );
++    FT_Pos     py     = dilator_round( dl->hinted
++                                         ? ft_smooth_hint_apply( dl->hint, y )
++                                         : y );
 +
 +
 +    if ( dl->error )
@@ -633,6 +898,8 @@ index f5a3de6..a51d22d 100644
 +    if ( dl.d > 0.30000001192092896 )  /* CoreGraphics' 0.3f */
 +      dl.d = 0.30000001192092896;
 +
++    ft_smooth_hint( &dl, face );
++
 +    reverse = FT_BOOL( FT_Outline_Get_Orientation( outline ) ==
 +                         FT_ORIENTATION_TRUETYPE );
 +    if ( reverse )
@@ -666,19 +933,20 @@ index f5a3de6..a51d22d 100644
    static FT_Error
    ft_smooth_render( FT_Renderer       render,
                      FT_GlyphSlot      slot,
-@@ -570,7 +1064,11 @@
+@@ -570,8 +1314,12 @@
      FT_Memory    memory  = render->root.memory;
      FT_Pos       x_shift = 0;
      FT_Pos       y_shift = 0;
 +    FT_Outline   loaded;
 +    FT_Outline   dilated;
-+
+ 
  
 +    FT_ZERO( &dilated );
- 
++
      /* check glyph image format */
      if ( slot->format != render->glyph_format )
-@@ -589,6 +1087,25 @@
+     {
+@@ -589,6 +1337,25 @@
        goto Exit;
      }
  
@@ -704,7 +972,7 @@ index f5a3de6..a51d22d 100644
      /* release old bitmap buffer */
      if ( slot->internal->flags & FT_GLYPH_OWN_BITMAP )
      {
-@@ -662,10 +1179,94 @@
+@@ -662,10 +1429,94 @@
      if ( x_shift || y_shift )
        FT_Outline_Translate( outline, -x_shift, -y_shift );
  
@@ -799,7 +1067,7 @@ index f5a3de6..a51d22d 100644
    FT_DEFINE_RENDERER(
      ft_smooth_renderer_class,
  
-@@ -680,7 +1281,7 @@
+@@ -680,7 +1531,7 @@
  
        (FT_Module_Constructor)ft_smooth_init,  /* module_init   */
        (FT_Module_Destructor) NULL,            /* module_done   */
