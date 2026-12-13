@@ -15,15 +15,17 @@ on desktop Linux) the bucket comes from the preblend colour instead.
 
 Skia drew grayscale (A8) glyphs with FT_Outline_Get_Bitmap, which skips
 the renderer.  When dilation is on, render the slot with
-FT_Render_Glyph and copy its bitmap into the mask instead, and pad A8
-and LCD glyph bounds the same way.  Skia uses the library's default
-bucket.
+FT_Render_Glyph and copy its bitmap into the mask instead, pad A8 and
+LCD glyph bounds the same way, and set the face's bucket from the
+glyph's luminance colour, which Skia already keys its glyph caches by.
+Skia quantizes that colour to 3 bits per channel, so colours near a
+bucket edge can land in the neighbouring bucket.
 
 With an unpatched FreeType the property lookup fails and both paths
 behave as before.
 
 diff --git a/gfx/skia/skia/src/ports/SkFontHost_FreeType.cpp b/gfx/skia/skia/src/ports/SkFontHost_FreeType.cpp
-index c229c44..b1cf4d7 100644
+index c229c44..42b0690 100644
 --- a/gfx/skia/skia/src/ports/SkFontHost_FreeType.cpp
 +++ b/gfx/skia/skia/src/ports/SkFontHost_FreeType.cpp
 @@ -1306,6 +1306,14 @@ SkScalerContext::GlyphMetrics SkScalerContext_FreeType::generateMetrics(const Sk
@@ -41,11 +43,30 @@ index c229c44..b1cf4d7 100644
  
          } else if (fFace->glyph->format == FT_GLYPH_FORMAT_BITMAP) {
              mx.neverRequestPath = true;
+@@ -1448,6 +1456,10 @@ void SkScalerContext_FreeType::generateImage(const SkGlyph& glyph, void* imageBu
+         bitmapMatrix = &subpixelBitmapMatrix;
+     }
+ 
++    if (SkScalerContextFTUtils::dilatesOutlines(fFace)) {
++        // Faces are shared between scaler contexts, so set the text color's bucket each time.
++        SkScalerContextFTUtils::setDilationColor(fFace, fRec.getLuminanceColor());
++    }
+     fUtils.generateGlyphImage(fFace, glyph, imageBuffer, *bitmapMatrix, fPreBlend);
+ }
+ 
 diff --git a/gfx/skia/skia/src/ports/SkFontHost_FreeType_common.cpp b/gfx/skia/skia/src/ports/SkFontHost_FreeType_common.cpp
-index 94a28c7..80330ca 100644
+index 94a28c7..bab64b9 100644
 --- a/gfx/skia/skia/src/ports/SkFontHost_FreeType_common.cpp
 +++ b/gfx/skia/skia/src/ports/SkFontHost_FreeType_common.cpp
-@@ -36,6 +36,7 @@
+@@ -25,6 +25,7 @@
+ #include "src/core/SkTHash.h"
+ 
+ #include <algorithm>
++#include <cmath>
+ #include <optional>
+ #include <utility>
+ #include <vector>
+@@ -36,6 +37,7 @@
  #   include FT_COLOR_H
  #endif
  #include FT_IMAGE_H
@@ -53,7 +74,7 @@ index 94a28c7..80330ca 100644
  #include FT_OUTLINE_H
  #include FT_SIZES_H
  // In the past, FT_GlyphSlot_Own_Bitmap was defined in this header file.
-@@ -1633,6 +1634,12 @@ bool SkScalerContextFTUtils::drawSVGGlyph(FT_Face face, const SkGlyph& glyph, Lo
+@@ -1633,6 +1635,25 @@ bool SkScalerContextFTUtils::drawSVGGlyph(FT_Face face, const SkGlyph& glyph, Lo
  }
  #endif  // FT_CONFIG_OPTION_SVG
  
@@ -63,10 +84,23 @@ index 94a28c7..80330ca 100644
 +           dilation >= 0;
 +}
 +
++void SkScalerContextFTUtils::setDilationColor(FT_Face face, SkColor lum) {
++    auto linear = [](U8CPU v) {
++        double c = v / 255.0;
++        return c <= 0.04045 ? c / 12.92 : std::pow((c + 0.055) / 1.055, 2.4);
++    };
++    double y = 0.2126 * linear(SkColorGetR(lum)) + 0.7152 * linear(SkColorGetG(lum)) +
++               0.0722 * linear(SkColorGetB(lum));
++    FT_Int bucket = std::clamp(static_cast<FT_Int>(std::round(4 * y)), 0, 4);
++    // FT_PARAM_TAG_DILATION of the patched FreeType; others reject it harmlessly.
++    FT_Parameter param = { FT_MAKE_TAG('d', 'i', 'l', 'a'), &bucket };
++    FT_Face_Properties(face, 1, &param);
++}
++
  void SkScalerContextFTUtils::generateGlyphImage(FT_Face face, const SkGlyph& glyph, void* imageBuffer,
                                                  const SkMatrix& bitmapTransform,
                                                  const SkMaskGamma::PreBlend& preBlend) const {
-@@ -1727,6 +1734,32 @@ void SkScalerContextFTUtils::generateGlyphImage(FT_Face face, const SkGlyph& gly
+@@ -1727,6 +1748,32 @@ void SkScalerContextFTUtils::generateGlyphImage(FT_Face face, const SkGlyph& gly
                  }
                  // Restore the buffer pointer so FreeType can properly free it.
                  ftGlyph.bitmap.buffer = origBuffer;
@@ -100,10 +134,10 @@ index 94a28c7..80330ca 100644
                  FT_BBox     bbox;
                  FT_Bitmap   target;
 diff --git a/gfx/skia/skia/src/ports/SkFontHost_FreeType_common.h b/gfx/skia/skia/src/ports/SkFontHost_FreeType_common.h
-index 942afdf..902b553 100644
+index 942afdf..a153af6 100644
 --- a/gfx/skia/skia/src/ports/SkFontHost_FreeType_common.h
 +++ b/gfx/skia/skia/src/ports/SkFontHost_FreeType_common.h
-@@ -66,6 +66,12 @@ struct SkScalerContextFTUtils {
+@@ -66,6 +66,17 @@ struct SkScalerContextFTUtils {
       */
      static bool computeColrV1GlyphBoundingBox(FT_Face, SkGlyphID, SkRect* bounds);
  
@@ -112,6 +146,11 @@ index 942afdf..902b553 100644
 +     *  0.3 px at the sides and 0.6 px at the top, and only FT_Render_Glyph applies it.
 +     */
 +    static bool dilatesOutlines(FT_Face);
++
++    /** Sets the face's dilation to macOS's bucket for text of luminance color `lum`: its
++     *  linear-sRGB luminance rounded to a quarter, 0 for black to 4 for white.
++     */
++    static void setDilationColor(FT_Face, SkColor lum);
 +
  private:
      bool generateFacePath(FT_Face, SkGlyphID, LoadGlyphFlags, SkPathBuilder*) const;
