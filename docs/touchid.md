@@ -1,6 +1,6 @@
 # Touch ID on Gentoo
 
-Touch ID works for `sudo`, for polkit prompts (mounting disks, network changes, `pkexec`) and for unlocking WayStep's lock screen. Everything else, such as the login screen, the text console, `su` and ssh, still takes the password. Like macOS, Touch ID wants your password once after every restart, and again after too many fingers that don't match.
+Touch ID works for `sudo`, for polkit prompts (mounting disks, network changes, `pkexec`) and for unlocking WayStep's lock screen. Everything else, such as the login screen, the text console, `su` and ssh, still takes the password. Like macOS, Touch ID wants your password once after every restart, and again after too many fingers that don't match. Logging in with your password is that first password, so after a normal login Touch ID is ready; with automatic login, the first password you type anywhere else counts.
 
 It takes Aurora's Secure Enclave stack from [aurora-overlay](https://github.com/iainh/aurora-overlay) and WayStep's lock screen and polkit agent from [extras-overlay](https://github.com/iainh/extras-overlay). This page covers installing them, the one step from ALARM that must come first, enrolling a finger and what to do when Touch ID refuses.
 
@@ -64,7 +64,7 @@ The agent asks for your password once, then touch the sensor until enrolment fin
 fprintd-verify
 ```
 
-Right after a restart this says `verify-password-required-after-boot`. That is expected: use `sudo` with your password once, then `fprintd-verify` reports `verify-match`.
+If it says `verify-password-required-after-boot`, no password has been typed since the restart with a finger enrolled, as happens right after the first enrolment: use `sudo` with your password once, then `fprintd-verify` reports `verify-match`. After later restarts your login password takes care of it.
 
 Without an agent, enrolment fails with "Not Authorized: net.reactivated.fprint.device.enroll"; `sudo fprintd-enroll -f right-index-finger "$USER"` works then too.
 
