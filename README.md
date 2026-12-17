@@ -11,6 +11,7 @@ Gentoo's Asahi route (UEFI-only environment, then a live USB) does not work on a
 | Path | What |
 | --- | --- |
 | `docs/install.md` | The install procedure, step by step |
+| `docs/touchid.md` | Touch ID for sudo, polkit and WayStep's lock screen: taking over ALARM's enclave identity, installing, enrolling and recovering |
 | `portage/` | Portage configuration for the Mac: `make.conf` additions, masks, keywords, USE flags, `repos.conf`, and user patches (Firefox's sandbox patch for the hardware video decoder; FreeType's macOS-style glyph dilation and small-size hinting, and the Firefox patch that routes Skia's and WebRender's glyphs through it, with the amount following each text colour; `FREETYPE_PROPERTIES=smooth:dilation=-1` to turn it off or `4` for light text on dark) |
 | `fonts/` | Fontconfig settings for `/etc/fonts/conf.d`: unhinted grayscale text, as macOS draws it |
 | `scripts/install-from-alarm.sh` | From ALARM: create the `gentoo` subvolume, unpack a verified stage3, write fstab, copy the configuration, clone the overlay, mount the chroot |
