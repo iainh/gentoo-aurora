@@ -23,6 +23,10 @@ sys-apps/util-linux caps
 # Honeykrisp, the Vulkan driver for the Apple GPU.
 media-libs/mesa vulkan
 
+# aurora-stub-tools, which aurora-scripts pulls in for the boot upgrade
+# offer, selects the startup volume and sets NVRAM during a stub upgrade.
+sys-apps/aurora-bless bless nvram
+
 # aurora-sep[sk] and aurora-fido: SSH keys held by the Secure Enclave.
 net-misc/openssh security-key
 
