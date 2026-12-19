@@ -4,7 +4,8 @@
 ACCEPT_KEYWORDS="~arm64"
 
 # Aurora's Mesa fork: Gallium asahi and Vulkan Honeykrisp for the Apple GPU.
-VIDEO_CARDS="asahi"
+# zink is OpenGL on Vulkan, which Steam's embedded browser renders through.
+VIDEO_CARDS="asahi zink"
 
 # aura (sys-boot/aura) needs Rust's aarch64-unknown-none-softfloat std;
 # dev-lang/rust-bin and dev-lang/rust both provide it with this.
