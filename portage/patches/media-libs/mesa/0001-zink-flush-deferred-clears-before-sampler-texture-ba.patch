@@ -1,0 +1,40 @@
+From 386b5500c0bf92e97cd2fcf5c1d072249ed6462c Mon Sep 17 00:00:00 2001
+From: Niklas Sheth <hi@niklassheth.com>
+Date: Thu, 22 Oct 2026 20:14:54 -0400
+Subject: [PATCH] zink: flush deferred clears before sampler texture barriers
+
+A clear that is still pending at a texture barrier was folded into the
+next rendering instance's loadOp. That loadOp is not ordered before
+fragment-shader sampler reads of the same image within that render, so
+a GL texture-barrier feedback draw could sample pre-clear memory. Tilers
+hit this reliably: the clear lands in tile memory while the sampler reads
+the image.
+
+glTextureBarrier must make earlier clears visible to subsequent texture
+fetches. Previously only framebuffer (input-attachment) barriers flushed
+loadOp-capable clears. Materialize every pending clear, including
+explicit and scissored ones, before recording either barrier kind. Clears
+issued inside a render are already immediate, and zink_flush_clears
+returns early while a render is active, so the fbfetch path is unchanged.
+---
+ src/gallium/drivers/zink/zink_context.c | 7 +++++--
+ 1 file changed, 5 insertions(+), 2 deletions(-)
+
+diff --git a/src/gallium/drivers/zink/zink_context.c b/src/gallium/drivers/zink/zink_context.c
+index a259102315..06771c22e7 100644
+--- a/src/gallium/drivers/zink/zink_context.c
++++ b/src/gallium/drivers/zink/zink_context.c
+@@ -4746,8 +4746,11 @@ zink_texture_barrier(struct pipe_context *pctx, unsigned flags)
+                        VK_ACCESS_INPUT_ATTACHMENT_READ_BIT :
+                        VK_ACCESS_SHADER_READ_BIT;
+ 
+-   /* if this is a fb barrier, flush all pending clears */
+-   if (ctx->rp_clears_enabled && dst == VK_ACCESS_INPUT_ATTACHMENT_READ_BIT)
++   /* A sampler barrier also makes earlier clears visible to feedback reads.
++    * Materialize them before the barrier, rather than folding them into the
++    * following rendering instance's loadOp where sampling can miss them.
++    */
++   if (ctx->clears_enabled)
+       zink_flush_clears(ctx);
+ 
+    /* this is not an in-renderpass barrier */

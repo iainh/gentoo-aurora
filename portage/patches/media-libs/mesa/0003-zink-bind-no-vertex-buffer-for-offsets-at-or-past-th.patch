@@ -1,0 +1,37 @@
+From b836e394cf8a1860769e73a32a68986b2c266e8b Mon Sep 17 00:00:00 2001
+From: Niklas Sheth <hi@niklassheth.com>
+Date: Fri, 23 Oct 2026 17:17:20 -0400
+Subject: [PATCH] zink: bind no vertex buffer for offsets at or past the
+ buffer's end
+
+GL lets a vertex buffer be bound at or past the end of its buffer
+(every fetch is then out of bounds); Vulkan requires
+vkCmdBindVertexBuffers offsets to be less than the buffer size. Zink
+passed the GL offset through, which hit vk_buffer_range's
+offset <= size assertion on hk in
+dEQP-GLES31.stress.vertex_attribute_binding.buffer_bounds.* (host
+shim, assertion build).
+
+Bind VK_NULL_HANDLE for such bindings, as for bindings without a
+buffer; Zink requires nullDescriptor, so their fetches read zero.
+---
+ src/gallium/drivers/zink/zink_context.c | 6 +++++-
+ 1 file changed, 5 insertions(+), 1 deletion(-)
+
+diff --git a/src/gallium/drivers/zink/zink_context.c b/src/gallium/drivers/zink/zink_context.c
+index 6a3934df9f..63604f7fec 100644
+--- a/src/gallium/drivers/zink/zink_context.c
++++ b/src/gallium/drivers/zink/zink_context.c
+@@ -1627,7 +1627,11 @@ zink_bind_vertex_buffers_internal(struct zink_context *ctx, const struct pipe_ve
+    for (unsigned i = 0; i < elems->hw_state.num_bindings; i++) {
+       const struct pipe_vertex_buffer *vb = vbuffers + elems->hw_state.binding_map[i];
+       assert(vb);
+-      if (vb->buffer.resource) {
++      /* GL allows binding at or past the end of the buffer, where every fetch
++       * is out of bounds; Vulkan requires the offset to be inside the buffer.
++       * Bind no buffer instead (nullDescriptor): out-of-bounds reads are zero.
++       */
++      if (vb->buffer.resource && vb->buffer_offset < vb->buffer.resource->width0) {
+          struct zink_resource *res = zink_resource(vb->buffer.resource);
+          assert(res->obj->buffer);
+          buffers[i] = res->obj->buffer;
