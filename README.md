@@ -18,6 +18,7 @@ Gentoo's Asahi route (UEFI-only environment, then a live USB) does not work on a
 | `scripts/gentoo-setup.sh` | In the chroot: build the system; `--take-over-boot` makes Gentoo's GRUB the boot loader with a one-time trial boot, `--commit-boot` makes Gentoo the default, `--update-boot` rewrites the boot settings and rebuilds the initramfs |
 | `scripts/sync-pins.py` | Compare the overlay's pins with alarm-aurora's |
 | `scripts/manifest-dist.py` | Write Manifest DIST entries from local distfiles when Portage is not available |
+| `scripts/game-perf-log.py` | Log a running game's GPU busy time and per-thread CPU (P or E core), then say whether the GPU or one CPU thread limits it |
 
 ## Status
 
