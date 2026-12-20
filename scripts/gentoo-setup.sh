@@ -135,6 +135,12 @@ install_system() {
     mkdir -p /etc/systemd/sleep.conf.d
     printf '[Sleep]\nMemorySleepMode=s2idle\n' > /etc/systemd/sleep.conf.d/50-aurora-s2idle.conf
 
+    step "Swapping to compressed memory"
+    # Fedora's default: a zram device of up to 8 GiB, set up at every boot.
+    # Gentoo's zram-generator ships no configuration, so write one.
+    emerge --noreplace sys-apps/zram-generator
+    printf '[zram0]\nzram-size = min(ram, 8192)\ncompression-algorithm = zstd\n' > /etc/systemd/zram-generator.conf
+
     step "Setting up the system"
     systemd-machine-id-setup
     systemd-firstboot --prompt-locale --prompt-timezone --prompt-hostname --prompt-root-password ||

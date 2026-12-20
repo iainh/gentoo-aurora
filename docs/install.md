@@ -99,6 +99,8 @@ Things to check on the first boot:
 
 Suspend uses s2idle for now. Deep sleep still resets this Mac on entry or wake, so `gentoo-setup.sh` writes `MemorySleepMode=s2idle` to `/etc/systemd/sleep.conf.d/50-aurora-s2idle.conf`. Delete that file to try deep sleep again.
 
+Swap is compressed memory, as on Fedora: `gentoo-setup.sh` installs zram-generator and writes `/etc/systemd/zram-generator.conf` for a zstd zram device of up to 8 GiB. `swapon --show` lists `/dev/zram0` after a reboot.
+
 ## Recovering
 
 - **Gentoo does not boot, before `--commit-boot`:** power off and on; ALARM boots.
