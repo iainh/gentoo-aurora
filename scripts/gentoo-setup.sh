@@ -41,8 +41,14 @@ luks_option() {
     printf 'rd.luks.name=%s=%s\n' "$(blkid -s UUID -o value "/dev/${slaves[0]##*/}")" "${src#/dev/mapper/}"
 }
 
+# Which driver gets the M3-and-later GPU: drm_aurora by default, the older
+# aurora (drm/asahi) driver in the fallback entry.
+GPU_DRM_AURORA="drm_aurora.g15_plus_support=1 aurora.g15_plus_support=0"
+GPU_AURORA="drm_aurora.g15_plus_support=0 aurora.g15_plus_support=1"
+
 # GRUB's settings and, on an encrypted disk, what the initramfs needs to
-# unlock it. Safe to run again: it replaces its own block in /etc/default/grub.
+# unlock it. Safe to run again: it replaces its own block in /etc/default/grub
+# and its fallback entry.
 configure_boot() {
     local grub=/etc/default/grub luks
     step "Configuring GRUB"
@@ -59,18 +65,47 @@ configure_boot() {
 # aurora (gentoo-setup)
 # grub-mkconfig adds rootflags=subvol=$SUBVOL itself. quiet, loglevel=3 and
 # logo.nologo hide the kernel's messages and boot logos; splash shows Plymouth.
-GRUB_CMDLINE_LINUX="user4k=on console=tty0 quiet splash loglevel=3 rd.udev.log_level=3 logo.nologo${luks:+ $luks}"
-# The Mac's keyboard does not work in GRUB, so entries are chosen with
-# grub-set-default and grub-reboot, never from the menu: skip it.
+# The g15_plus_support options give the GPU to drm_aurora rather than the
+# older aurora driver; 42_aurora_gpu_fallback swaps them back.
+GRUB_CMDLINE_LINUX="$GPU_DRM_AURORA user4k=on console=tty0 quiet splash loglevel=3 rd.udev.log_level=3 logo.nologo${luks:+ $luks}"
+# Show the menu for 5 seconds so the GPU fallback entry can be picked. GRUB
+# cannot save its environment on this Mac, so a grub-reboot entry that fails
+# is retried on every boot: test entries from the menu instead. Where the
+# keyboard does not work in GRUB, the menu just times out to the default.
 GRUB_DEFAULT=saved
-GRUB_TIMEOUT=0
-GRUB_TIMEOUT_STYLE=hidden
+GRUB_TIMEOUT=5
+GRUB_TIMEOUT_STYLE=menu
 # ALARM's /boot/vmlinuz-linux-aurora sorts ahead of Gentoo's kernels, and
 # grub-mkconfig gives it no initramfs: make the newest Gentoo kernel the
 # first entry.
 GRUB_TOP_LEVEL=\$(ls -1 /boot/kernel-*-aurora-dist 2>/dev/null | sort -V | tail -n 1)
 # end aurora (gentoo-setup)
 EOF
+
+    # The newest kernel with the older GPU driver, for when drm_aurora does
+    # not come up. grub-mkconfig exports the UUIDs and the command line. The
+    # kernel is gzip-compressed, so the entry needs gzio like 10_linux's.
+    cat > /etc/grub.d/42_aurora_gpu_fallback <<'EOF'
+#!/bin/sh
+# Written by gentoo-setup.sh (configure_boot).
+k=$(ls -1 /boot/kernel-*-aurora-dist 2>/dev/null | sort -V | tail -n 1)
+[ -n "$k" ] && [ -n "$GRUB_DEVICE_BOOT_UUID" ] && [ -n "$GRUB_DEVICE_UUID" ] || exit 0
+v=${k#/boot/kernel-}
+boot=$(grub-mkrelpath /boot)
+args=$(printf '%s\n' "$GRUB_CMDLINE_LINUX" | sed 's/@GPU_DRM_AURORA@/@GPU_AURORA@/')
+cat <<MENU
+menuentry 'Gentoo with the aurora GPU driver (fallback)' --id aurora-gpu-fallback {
+	load_video
+	insmod gzio
+	search --no-floppy --fs-uuid --set=root $GRUB_DEVICE_BOOT_UUID
+	linux $boot/kernel-$v root=UUID=$GRUB_DEVICE_UUID ro rootflags=subvol=@SUBVOL@ $args
+	initrd $boot/initramfs-$v.img
+}
+MENU
+EOF
+    sed -i -e "s|@GPU_DRM_AURORA@|$GPU_DRM_AURORA|" -e "s|@GPU_AURORA@|$GPU_AURORA|" \
+        -e "s|@SUBVOL@|$SUBVOL|" /etc/grub.d/42_aurora_gpu_fallback
+    chmod 755 /etc/grub.d/42_aurora_gpu_fallback
 
     step "Installing the Plymouth boot splash"
     # The initramfs starts on simpledrm and appledrm replaces it a few seconds

@@ -78,7 +78,7 @@ This:
 3. Runs `aurora-harden-grub`, so GRUB only looks at the startup disk. Probing U-Boot's extra NVMe namespaces can wedge it. It also sets `AURORA_HARDEN_GRUB=1`, so kernel updates reapply it.
 4. Keeps ALARM as GRUB's saved default and sets the next boot to Gentoo (`grub-reboot 0`).
 
-The Mac's keyboard does not work in GRUB, so the menu cannot be used. GRUB boots its saved default, or a one-time entry set with `grub-reboot`. The first entry is always the newest Gentoo kernel: `/etc/default/grub` sets `GRUB_TOP_LEVEL`, because ALARM's `vmlinuz-linux-aurora` in the shared `/boot` would otherwise sort first, and grub-mkconfig finds no initramfs for it.
+GRUB shows its menu for 5 seconds and then boots its saved default. The default gives the GPU to drm_aurora; the last entry, "Gentoo with the aurora GPU driver (fallback)", boots the newest kernel with the older aurora driver. On a Mac whose keyboard does not work in GRUB, the menu just times out. Pick test boots from the menu rather than with `grub-reboot`: GRUB on the M4 Pro does not clear a one-time entry, so one that fails is retried on every boot. The first entry is always the newest Gentoo kernel: `/etc/default/grub` sets `GRUB_TOP_LEVEL`, because ALARM's `vmlinuz-linux-aurora` in the shared `/boot` would otherwise sort first, and grub-mkconfig finds no initramfs for it.
 
 Reboot. The Mac tries Gentoo once. If Gentoo does not come up, power off and on: it boots ALARM.
 
