@@ -16,7 +16,7 @@ Disk layout after the Aurora installer: the ESP (`/boot/efi`), an ext4 `/boot`, 
 
 ## 1. macOS: install Aurora ALARM minimal
 
-1. Update macOS to 26.6.2 or later. Keep macOS installed: it is the only way to get firmware updates. The M4 Pro boots from a macOS 26.6.2 stub; the 27.2 stub currently panics.
+1. Update macOS to 27.2 or later. Keep macOS installed: it is the only way to get firmware updates. Since Dec 19, 2026 the Aurora Installer gives every Mac a macOS 27.2 stub (26B123 on the M4 Pro), which Aurora's J616s board runs without trouble. drm_aurora, the default GPU driver, only starts the GPU on 27.2 firmware. A Mac set up earlier on a 26.6.2 stub can be upgraded in place: see [Upgrading a 26.6.2 stub](#upgrading-a-2662-stub-to-272).
 2. Run the Aurora Installer and choose **Aurora Alarm, minimal**. Encryption works: `gentoo-setup.sh` finds the LUKS volume under ALARM's root and has Gentoo's initramfs unlock it. Give Linux enough space for both systems (150 GB or more).
 3. Follow its Recovery handoff: shut down, hold the power button, choose the stub, authenticate.
 4. Boot ALARM and finish its first-boot setup. Connect to the network.
@@ -96,10 +96,40 @@ Things to check on the first boot:
 - `nproc` reports all cores. Missing secondaries mean a CTXR problem.
 - Wi-Fi, the keyboard and the trackpad work.
 - `journalctl -b -u aurora-peripherals` is clean.
+- `readlink /sys/bus/platform/devices/28a600000.gpu/driver` ends in `drm_aurora`. On a 26.6.2 stub drm_aurora logs "runs only 27.2.0 (26B123) GPU firmware" and leaves the GPU alone; boot the fallback entry, which uses the older aurora driver, or upgrade the stub.
 
 Suspend uses s2idle for now. Deep sleep still resets this Mac on entry or wake, so `gentoo-setup.sh` writes `MemorySleepMode=s2idle` to `/etc/systemd/sleep.conf.d/50-aurora-s2idle.conf`. Delete that file to try deep sleep again.
 
 Swap is compressed memory, as on Fedora: `gentoo-setup.sh` installs zram-generator and writes `/etc/systemd/zram-generator.conf` for a zstd zram device of up to 8 GiB. `swapon --show` lists `/dev/zram0` after a reboot.
+
+## Upgrading a 26.6.2 stub to 27.2
+
+`aurora-upgrade` (from `sys-boot/aurora-stub-tools`) upgrades the stub that boots Linux in place, from Linux. It worked on this J616s on Dec 20, 2026 with apfs `a4d8533f` and aurora-installer `861e11b8`, but Aurora has not qualified it for the J616s yet (`aurora-stub upgrade-stub` refuses for that reason), and the single-stub route is still open as [aurora-installer#392](https://github.com/aurora-silicon/aurora-installer/issues/392). Know what you are giving up before you start:
+
+- Once the old boot policy is set aside, Linux cannot start until the Recovery step succeeds. `sudo aurora-upgrade --cancel` undoes everything only before you enter Recovery.
+- macOS must boot: it is the temporary startup disk meanwhile.
+- Keep the power adapter connected.
+
+Steps:
+
+1. Install the tools: `sys-apps/aurora-bless` needs the `bless nvram` USE flags (in `portage/package.use/aurora`), then `sudo emerge -av1 sys-boot/aurora-stub-tools`.
+2. Run `sudo aurora-upgrade --check`. It reports the fallback startup disk (it should name macOS), the free space in the stub and Stage 1's alignment, then stops at the encrypted BaseSystem: `refusing: the BaseSystem 022-22150-174.dmg.aea is encrypted (AEA)`.
+3. Decrypt that BaseSystem (about 1.8 GB written). aurora-installer's restore image reader does it, from the distfile `aurora-stub-tools` already fetched:
+
+   ```sh
+   mkdir -p ~/aurora-basesystem/src && tar xzf "$(ls -t /var/cache/distfiles/aurora-installer-*.tar.gz | head -1)" -C ~/aurora-basesystem/src
+   python3 -I ~/gentoo-aurora/scripts/decrypt-basesystem.py ~/aurora-basesystem/src/aurora-installer-*/asahi_firmware \
+       https://updates.cdn-apple.com/2026FallFCS/c9671975-52db-4fb5-9af2-00217169ba8d/UniversalMac_27.2_26B123_Restore.ipsw \
+       022-22150-174.dmg.aea ~/aurora-basesystem/022-22150-174.dmg
+   ```
+
+   Use the restore image URL and member name that `--check` printed.
+4. Run `sudo aurora-upgrade --check --basesystem ~/aurora-basesystem/022-22150-174.dmg` and `sudo aurora-upgrade --owners`. The first now shows Apple's personalisation and everything it would write; the second names the macOS owner whose password Recovery asks for.
+5. Run `sudo aurora-upgrade --basesystem ~/aurora-basesystem/022-22150-174.dmg`. It backs up the stub to `/var/lib/aurora-upgrade`, stages 27.2, makes macOS the startup disk and prints the Recovery steps. Photograph them before rebooting.
+6. Follow them: authorise the stub in Startup Disk, then shut down, hold the power button, choose the stub, and enter the owner's password when its Recovery asks.
+7. Back in Linux, run the `aurora-upgrade --booted-from <UUID>` command it printed. It confirms the stub and 27.2 firmware. Keep `/var/lib/aurora-upgrade` until a few more boots have worked; then it and `~/aurora-basesystem` can go.
+
+The upgrade keeps Stage 1 as it is.
 
 ## Recovering
 
