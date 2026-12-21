@@ -46,7 +46,15 @@ It adds `-auth sufficient pam_fprintd.so` in front of `/etc/pam.d/sudo`'s auth l
 -auth      sufficient   pam_fprintd.so
 ```
 
-Run `touchid-pam` again after accepting a new `sudo` or `pambase` file with `dispatch-conf`. None of these lines can lock you out: without fprintd or a reader, PAM skips them.
+To have `sudo` in a WayStep session ask in the polkit agent's window, as macOS's sudo asks for Touch ID in a window, add this line above the `pam_fprintd` line in `/etc/pam.d/sudo`:
+
+```text
+-auth      sufficient   pam_waystep_sudo.so
+```
+
+The window shows the command, such as "Authentication is needed to run “sudo emerge --sync”", and takes a finger or the password. Over ssh, on a text console, or after you press Cancel, sudo asks in the terminal as before. `sudo -n`, `-S` and `-A` never open the window.
+
+Run `touchid-pam` again after accepting a new `sudo` or `pambase` file with `dispatch-conf`, and add the `pam_waystep_sudo` line again if the new `sudo` file dropped it. None of these lines can lock you out: without fprintd, a reader or the module, PAM skips them.
 
 Reboot. The enclave hands over to Linux once per boot, and `aurora-touchid-setup.service` builds this Mac's sensor calibration from its own factory data on the first boot.
 
@@ -72,14 +80,15 @@ Without an agent, enrolment fails with "Not Authorized: net.reactivated.fprint.d
 
 | Where | Takes |
 | --- | --- |
-| `sudo` | a finger, or the password |
+| `sudo` in a WayStep session, with `pam_waystep_sudo` | a finger, or the password, in the polkit agent's window |
+| `sudo` elsewhere | a finger, or the password, in the terminal |
 | polkit prompts (waystep-polkit-agent) | a finger, or the password |
 | WayStep's lock screen (waystep-lock) | a finger or the password, at the same time |
 | waystep-dm's login screen, the console, `su`, ssh | the password |
 
 The login screen stays on the password: a session started with a finger can't unlock the keyring, and after a restart Touch ID needs the password anyway.
 
-When Touch ID wants the password first, the lock screen and the polkit agent say why: "Your password is required to enable Touch ID." after a restart, or "Too many failed fingerprint attempts. Use your password." after a lockout. Type the password; it unlocks and re-arms Touch ID.
+When Touch ID wants the password first, the lock screen and the polkit agent's window, sudo's included, say why: "Your password is required to enable Touch ID." after a restart, or "Too many failed fingerprint attempts. Use your password." after a lockout. Type the password; it unlocks and re-arms Touch ID.
 
 The polkit agent can also show a **Use Password** button that stops a scan. It is off by default; its [README](https://github.com/iainh/waystep-polkit-agent#use-password) has the three steps. Turning it on means cancelling a prompt counts as a failed login to `pam_faillock` (see below).
 
