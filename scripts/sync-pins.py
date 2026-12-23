@@ -42,10 +42,10 @@ def pkgbuild_value(text, name):
 
 
 def aura_key(version):
-    """Sort key for aura versions such as 1.0.0b19; a release sorts after its betas."""
-    match = re.fullmatch(r'([\d.]+)(?:b(\d+))?', version)
+    """Sort key for aura versions such as 1.0.0b19 or 1.0.0b23.1; a release sorts after its betas."""
+    match = re.fullmatch(r'([\d.]+?)(?:b(\d+)(?:\.(\d+))?)?', version)
     release = tuple(int(part) for part in match[1].split('.'))
-    return release, (0, int(match[2])) if match[2] else (1, 0)
+    return release, (0, int(match[2]), int(match[3] or 0)) if match[2] else (1, 0, 0)
 
 
 def main():
@@ -66,7 +66,8 @@ def main():
     scripts_path, _ = ebuild(args.overlay, 'sys-apps/aurora-scripts')
     bindgen_path, bindgen = ebuild(args.overlay, 'dev-util/bindgen')
 
-    aura_pv = re.search(r'aura-(.+)\.ebuild$', aura_path.name)[1].replace('_beta', 'b')
+    # 1.0.0_beta23_p1 is aura 1.0.0b23.1.
+    aura_pv = re.search(r'aura-(.+)\.ebuild$', aura_path.name)[1].replace('_beta', 'b').replace('_p', '.')
     scripts_pv = re.search(r'aurora-scripts-(.+)\.ebuild$', scripts_path.name)[1]
     alarm_scripts = (f"{pkgbuild_value(scripts_pkgbuild, 'pkgver')}_p"
                      f"{pkgbuild_value(scripts_pkgbuild, 'pkgrel')}")
