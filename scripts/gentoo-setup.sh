@@ -11,9 +11,9 @@
 # as ALARM's and ALARM's Stage 2 already carries its device trees.
 #
 # --take-over-boot keeps ALARM's boot loader (Limine) as EFI/aurora-alarm and
-# chainloads it from a GRUB entry, installs Gentoo's GRUB as the removable
-# EFI/BOOT/BOOTAA64.EFI that U-Boot starts, and confines GRUB's lookups to
-# the startup disk.
+# chainloads it from a GRUB entry, checks Gentoo's boot files, then installs
+# Gentoo's GRUB as the removable EFI/BOOT/BOOTAA64.EFI that U-Boot starts, with
+# its lookups confined to the startup disk. ALARM stays the default entry.
 set -euo pipefail
 
 die() { echo "gentoo-setup: $*" >&2; exit 1; }
@@ -45,6 +45,19 @@ luks_option() {
 # aurora (drm/asahi) driver in the fallback entry.
 GPU_DRM_AURORA="drm_aurora.g15_plus_support=1 aurora.g15_plus_support=0"
 GPU_AURORA="drm_aurora.g15_plus_support=0 aurora.g15_plus_support=1"
+
+CFG=/boot/grub/grub.cfg
+
+# Whether --take-over-boot has made Gentoo's GRUB the boot loader.
+owns_boot() { grep -q '^AURORA_HARDEN_GRUB=1' /etc/default/update-m1n1 2>/dev/null; }
+
+# While ALARM owns the boot, put its grub.cfg back however the script ends. A
+# copy that is already there is ALARM's, from a run that was cut off.
+keep_alarm_config() {
+    if owns_boot || [[ ! -f $CFG ]]; then return 0; fi
+    [[ -e $CFG.alarm ]] || cp -p "$CFG" "$CFG.alarm"
+    trap 'mv -f "$CFG.alarm" "$CFG"' EXIT
+}
 
 # GRUB's settings and, on an encrypted disk, what the initramfs needs to
 # unlock it. Safe to run again: it replaces its own block in /etc/default/grub
@@ -151,14 +164,8 @@ install_system() {
     step "Installing the Aurora boot chain and kernel"
     # installkernel runs grub-mkconfig, which would replace the grub.cfg on the
     # shared /boot that ALARM's GRUB may read. Keep ALARM's until --take-over-boot.
-    local alarm_cfg=/boot/grub/grub.cfg
-    if [[ -f $alarm_cfg && ! -e $alarm_cfg.alarm ]]; then
-        cp -p "$alarm_cfg" "$alarm_cfg.alarm"
-    fi
+    keep_alarm_config
     emerge --noreplace sys-apps/aurora-meta
-    if [[ -f $alarm_cfg.alarm ]]; then
-        cp -p "$alarm_cfg.alarm" "$alarm_cfg"
-    fi
 
     step "Installing networking"
     emerge --noreplace net-misc/networkmanager
@@ -178,8 +185,14 @@ install_system() {
 
     step "Setting up the system"
     systemd-machine-id-setup
-    systemd-firstboot --prompt-locale --prompt-timezone --prompt-hostname --prompt-root-password ||
-        echo "systemd-firstboot: settings already present, kept"
+    # Asks only for what is not set yet.
+    systemd-firstboot --prompt-locale --prompt-timezone --prompt-hostname --prompt-root-password
+    # The guide uses sudo from here on; members of wheel may use it.
+    emerge --noreplace app-admin/sudo
+    if [[ ! -e /etc/sudoers.d/10-aurora-wheel ]]; then
+        install -Dm440 /dev/stdin /etc/sudoers.d/10-aurora-wheel <<< '%wheel ALL=(ALL:ALL) ALL'
+    fi
+    visudo -cq || die "the sudoers files have an error (visudo -c)"
     systemctl preset-all --preset-mode=enable-only
     # Every user's sound server. Not a global preset-all: Gentoo ships no
     # user preset policy, so that would enable every user unit installed.
@@ -188,21 +201,98 @@ install_system() {
     cat <<EOF
 
 The system is installed. ALARM still owns the boot loader, so the Mac still
-boots ALARM. When you are ready to boot Gentoo:
+boots ALARM. Create your user, then hand the boot loader to Gentoo:
 
+    useradd -m -G wheel,video,audio,input <name> && passwd <name>
     /root/gentoo-setup.sh --take-over-boot
 EOF
 }
 
+has_password() { [[ $(passwd -S "$1" 2>/dev/null | awk '{ print $2 }') == P ]]; }
+
+# Someone must be able to log in to Gentoo and administer it.
+check_admin() {
+    local user
+    if has_password root; then return 0; fi
+    for user in $(getent group wheel | cut -d: -f4 | tr , ' '); do
+        if [[ $user != root ]] && has_password "$user" &&
+            sudo -l -U "$user" 2>/dev/null | grep -q '(ALL'; then return 0; fi
+    done
+    die "neither root nor a wheel user with sudo has a password; run passwd first"
+}
+
+# check_config FILE: its first entry must be a complete Gentoo system, because
+# --commit-boot boots entry 0.
+check_config() {
+    local cfg=$1 entry linux initrd version
+    grub-script-check "$cfg" || die "$cfg has a syntax error"
+    entry=$(awk '/^[[:space:]]*linux[[:space:]]/ { if (found) exit; found = 1; print; next }
+        found && /^[[:space:]]*initrd[[:space:]]/ { print; exit }
+        found && /^[[:space:]]*}/ { exit }' "$cfg")
+    linux=$(awk '$1 == "linux" { print $2 }' <<< "$entry")
+    initrd=$(awk '$1 == "initrd" { print $2 }' <<< "$entry")
+    entry=" ${entry//[$'\n\t']/ } "
+    [[ $linux == /kernel-*-aurora-dist ]] || die "GRUB's first entry does not boot a Gentoo kernel: $entry"
+    version=${linux#/kernel-}
+    [[ -s /boot$linux && -d /usr/lib/modules/$version ]] || die "kernel $version is not completely installed"
+    [[ $initrd == "/initramfs-$version.img" && -s /boot$initrd ]] || die "GRUB's first entry has no initramfs for $version"
+    [[ $entry == *" root=UUID=$ROOT_UUID "* || $entry == *" root=/dev/mapper/"* ]] ||
+        die "GRUB's first entry does not boot this root ($ROOT_UUID)"
+    [[ $entry == *" rootflags=subvol=$SUBVOL"[\ ,]* ]] ||
+        die "GRUB's first entry does not boot the subvolume $SUBVOL"
+}
+
+# GRUB cannot clear a one-time entry on this Mac, so one left by grub-reboot
+# would win over the default on every boot.
+set_default_entry() {
+    grub-set-default "$1"
+    grub-editenv /boot/grub/grubenv unset next_entry
+    if grub-editenv /boot/grub/grubenv list | grep -q '^next_entry=.'; then
+        die "cannot clear GRUB's one-time entry"
+    fi
+}
+
+ESP_BOOT=/boot/efi/EFI/BOOT
+KEEP=/boot/efi/EFI/aurora-alarm
+STAGING=/boot/efi/EFI/aurora-staging
+
+save() { if [[ -e $1 ]]; then cp "$1" "$2"; fi; }
+put_back() { if [[ -e $1 ]]; then cp "$1" "$2"; else rm -f "$2"; fi; }
+
+# Put the boot loader back as it was if anything fails half way.
+restore_boot() {
+    local status=$? failed=0
+    trap - EXIT
+    echo "gentoo-setup: failed; restoring the previous boot loader" >&2
+    { cp "$saved/BOOTAA64.EFI" "$ESP_BOOT/BOOTAA64.EFI.restore" &&
+        mv "$ESP_BOOT/BOOTAA64.EFI.restore" "$ESP_BOOT/BOOTAA64.EFI"; } || failed=1
+    put_back "$saved/stub.cfg" "$ESP_BOOT/grub.cfg" || failed=1
+    put_back "$saved/grub.cfg" "$CFG" || failed=1
+    put_back "$saved/grubenv" /boot/grub/grubenv || failed=1
+    rm -rf "$STAGING" "$CFG.gentoo" "$ESP_BOOT/BOOTAA64.EFI.new"
+    sync
+    if (( failed )); then
+        echo "gentoo-setup: RESTORING FAILED. Do not restart before copying $saved/BOOTAA64.EFI to $ESP_BOOT/" >&2
+    else
+        rm -rf "$saved"
+    fi
+    exit "$(( status ? status : 1 ))"
+}
+
 take_over_boot() {
-    local esp=/boot/efi removable=/boot/efi/EFI/BOOT/BOOTAA64.EFI keep=/boot/efi/EFI/aurora-alarm
+    local removable=$ESP_BOOT/BOOTAA64.EFI
     [[ -f $removable ]] || die "$removable is missing"
     command -v grub-install >/dev/null || die "sys-boot/grub is not installed (emerge sys-apps/aurora-meta)"
+    [[ -x /usr/lib/aurora/aurora-harden-grub ]] || die "sys-apps/aurora-scripts is not installed"
+    check_admin
 
     step "Keeping ALARM's boot loader as EFI/aurora-alarm"
-    if [[ ! -e $keep/BOOTAA64.EFI ]]; then
-        mkdir -p "$keep"
-        cp -p "$removable" "$keep/BOOTAA64.EFI"
+    if [[ ! -e $KEEP/BOOTAA64.EFI ]]; then
+        if owns_boot; then die "$KEEP/BOOTAA64.EFI is missing, and $removable is already Gentoo's"; fi
+        mkdir -p "$KEEP"
+        cp "$removable" "$KEEP/BOOTAA64.EFI.new"
+        cmp "$removable" "$KEEP/BOOTAA64.EFI.new"
+        mv "$KEEP/BOOTAA64.EFI.new" "$KEEP/BOOTAA64.EFI"
     fi
     # aurora-harden-grub turns this ESP lookup into "the partition GRUB started from".
     cat > /etc/grub.d/40_aurora_alarm <<EOF
@@ -219,27 +309,48 @@ MENU
 EOF
     chmod 755 /etc/grub.d/40_aurora_alarm
 
-    step "Installing GRUB as $removable"
-    grub-install --target=arm64-efi --efi-directory="$esp" --boot-directory=/boot --removable --no-nvram
-    grub-mkconfig -o /boot/grub/grub.cfg
-    check_first_entry
+    saved=$(mktemp -d /root/boot-before-takeover.XXXXXX)
+    cp "$removable" "$saved/BOOTAA64.EFI"
+    save "$ESP_BOOT/grub.cfg" "$saved/stub.cfg"
+    save "$CFG" "$saved/grub.cfg"
+    save /boot/grub/grubenv "$saved/grubenv"
+    trap restore_boot EXIT
 
-    step "Confining GRUB's lookups to the startup disk"
+    step "Preparing GRUB beside the current boot loader"
+    # Installs GRUB's modules in /boot/grub. Its own core image is not used:
+    # aurora-harden-grub builds one that searches only the startup disk.
+    grub-install --target=arm64-efi --efi-directory=/boot/efi --boot-directory=/boot \
+        --bootloader-id="${STAGING##*/}" --no-nvram
+    rm -rf "$STAGING"
+    grub-mkconfig -o "$CFG.gentoo"
+    check_config "$CFG.gentoo"
+    grep -q -- '--id aurora-alarm ' "$CFG.gentoo" || die "GRUB's menu has no entry for ALARM"
+    mv "$CFG.gentoo" "$CFG"
+    set_default_entry aurora-alarm
+
+    step "Installing GRUB as $removable, confined to the startup disk"
+    # Builds the new boot loader beside the old one and renames it into place.
     /usr/lib/aurora/aurora-harden-grub --flavor arch
-    if ! grep -q '^AURORA_HARDEN_GRUB=1' /etc/default/update-m1n1; then
-        echo 'AURORA_HARDEN_GRUB=1' >> /etc/default/update-m1n1
+    check_config "$CFG"
+    grep -q '^# Aurora: look for this installation only' "$CFG" || die "$CFG is not confined to the startup disk"
+    if grep -E '^[[:space:]]*search[[:space:]]' "$CFG" | grep -v -- --hint; then
+        die "$CFG still searches every disk"
     fi
-
-    step "Booting Gentoo once, keeping ALARM as the default"
-    # The keyboard does not work in GRUB: if Gentoo fails to boot, the next
-    # power-on goes back to ALARM by itself.
-    grub-set-default aurora-alarm
-    grub-reboot 0
+    grep -qi "$BOOT_UUID" "$ESP_BOOT/grub.cfg" || die "$ESP_BOOT/grub.cfg does not find /boot"
+    grep -aq /EFI/BOOT "$removable" || die "$removable is not the confined GRUB"
+    owns_boot || echo 'AURORA_HARDEN_GRUB=1' >> /etc/default/update-m1n1
+    sync
+    trap - EXIT
+    rm -rf "$saved"
 
     cat <<EOF
 
-Gentoo's GRUB now starts first. The next boot tries Gentoo once; any boot
-after that goes to ALARM until you commit. Reboot. Once Gentoo has booted:
+Gentoo's GRUB now starts first. It shows its menu for 5 seconds and then boots
+ALARM, until you commit. Restart and choose Gentoo, the first entry. If Gentoo
+does not come up, power the Mac off and on and leave the menu alone.
+
+If the keyboard does not work in the menu, the Mac just boots ALARM: see
+docs/install.md, step 4. Once Gentoo has booted:
 
   1. Run /root/gentoo-setup.sh --commit-boot, so GRUB boots Gentoo by default.
   2. Remove M1N1_UPDATE_DISABLED=1 from /etc/default/update-m1n1, run
@@ -247,24 +358,13 @@ after that goes to ALARM until you commit. Reboot. Once Gentoo has booted:
      trial (systemctl status aurora-stage2-commit).
   3. In ALARM, set M1N1_UPDATE_DISABLED=1 in /etc/default/update-m1n1, so
      only Gentoo writes Stage 2.
-
-If Gentoo does not come up, power the Mac off and on: it boots ALARM.
 EOF
 }
 
-# The first menu entry must be a Gentoo kernel: --take-over-boot and
-# --commit-boot boot entry 0.
-check_first_entry() {
-    local first
-    first=$(grep -m1 -E '^[[:space:]]*linux[[:space:]]' /boot/grub/grub.cfg)
-    [[ $first == *kernel-*-aurora-dist* ]] ||
-        die "GRUB's first entry does not boot a Gentoo kernel: $first"
-}
-
 commit_boot() {
-    check_first_entry
-    grub-set-default 0
-    echo "GRUB now boots Gentoo by default. To boot ALARM once: grub-reboot aurora-alarm"
+    check_config "$CFG"
+    set_default_entry 0
+    echo "GRUB now boots Gentoo by default. ALARM stays in its menu."
 }
 
 # After changing the boot settings: rewrite them, rebuild the initramfs and
@@ -272,8 +372,9 @@ commit_boot() {
 update_boot() {
     configure_boot
     step "Reinstalling the kernel (initramfs and grub.cfg)"
+    keep_alarm_config
     emerge --config sys-kernel/aurora-kernel
-    check_first_entry
+    check_config "$CFG"
 }
 
 case ${1:-} in
