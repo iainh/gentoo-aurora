@@ -46,9 +46,18 @@ Then on a Mac, in the installer's `macOS` directory:
 ```sh
 AURORA_DEVELOPER_BUILD=1 AURORA_LOCAL_PAYLOAD_TEST_BUILD=1 \
   Packaging/build-app.sh /path/to/installer-test/release-inputs APP_OUTPUT
+Packaging/build-developer-pkg.sh "APP_OUTPUT/Aurora Installer.app" Aurora-Installer-Dev.pkg
 ```
 
-Copy `out/installer-test/AuroraInstallerTestPayloads` to `/Users/Shared/AuroraInstallerTestPayloads` on the target Mac, start the app and press Command-D for Developer mode. The catalog is signed with a local test key that only this build of the app trusts.
+The package is needed because the app alone cannot install anything: a locally signed app cannot start the privileged helper that changes the disk. The package installs the app in `/Applications` and the helper as a root service that accepts only this build of the app.
+
+On the target Mac:
+
+1. Copy `out/installer-test/AuroraInstallerTestPayloads` to `/Users/Shared/AuroraInstallerTestPayloads`.
+2. Install the package with `sudo installer -pkg Aurora-Installer-Dev.pkg -target /`.
+3. Start Aurora Installer from `/Applications` and press Command-D for Developer mode.
+
+The catalog is signed with a local test key that only this build of the app trusts.
 
 The installer changes the Mac's partitions and boot policy. Back up macOS first, and have a second Mac at hand for a DFU restore.
 
