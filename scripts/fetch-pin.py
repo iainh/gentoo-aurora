@@ -7,7 +7,7 @@
 The archive (source_url) must have the pinned SHA-256. It is unpacked into
 DIR (default out/pins), where its top-level directory is archive_root, and
 that directory is printed. An archive already cached is checked again
-before use.
+before use, and an earlier unpacked copy is replaced.
 """
 import argparse
 import hashlib
@@ -65,13 +65,14 @@ def main(argv=None):
     pin = pins[args.key]
     archive = download(pin['source_url'], args.cache / f"{pin['archive_root']}.tar.gz", pin['sha256'])
     destination = args.output / pin['archive_root']
-    if not destination.is_dir():
-        args.output.mkdir(parents=True, exist_ok=True)
-        with tarfile.open(archive) as tar:
-            names = {Path(member.name).parts[0] for member in tar.getmembers() if member.name not in ('', '.')}
-            if names != {pin['archive_root']}:
-                raise SystemExit(f"fetch-pin: {archive} does not unpack to {pin['archive_root']}")
-            tar.extractall(args.output, filter='data')
+    if destination.is_dir():
+        shutil.rmtree(destination)
+    args.output.mkdir(parents=True, exist_ok=True)
+    with tarfile.open(archive) as tar:
+        names = {Path(member.name).parts[0] for member in tar.getmembers() if member.name not in ('', '.')}
+        if names != {pin['archive_root']}:
+            raise SystemExit(f"fetch-pin: {archive} does not unpack to {pin['archive_root']}")
+        tar.extractall(args.output, filter='data')
     print(destination)
     return 0
 
