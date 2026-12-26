@@ -15,7 +15,9 @@ Gentoo's Asahi route (UEFI-only environment, then a live USB) does not work on a
 | `portage/` | Portage configuration for the Mac: `make.conf` additions, masks, keywords, USE flags, `repos.conf`, and user patches (three Zink fixes from Gravity Linux's Mesa: clears before texture barriers, query buffer growth, and vertex buffers bound past their end; Firefox's sandbox patch for the hardware video decoder; FreeType's macOS-style glyph dilation and small-size hinting, and the Firefox patch that routes Skia's and WebRender's glyphs through it, with the amount following each text colour; `FREETYPE_PROPERTIES=smooth:dilation=-1` to turn it off or `4` for light text on dark) |
 | `fonts/` | Fontconfig settings for `/etc/fonts/conf.d`: unhinted grayscale text, as macOS draws it |
 | `scripts/install-from-alarm.sh` | From ALARM: create the `gentoo` subvolume, unpack a verified stage3, write fstab, copy the configuration, clone the overlay, mount the chroot |
-| `scripts/gentoo-setup.sh` | In the chroot: build the system; `--take-over-boot` makes Gentoo's GRUB the boot loader with a one-time trial boot, `--commit-boot` makes Gentoo the default, `--update-boot` rewrites the boot settings and rebuilds the initramfs |
+| `scripts/gentoo-setup.sh` | In the chroot: build the system; `--take-over-boot` makes Gentoo's GRUB the boot loader and keeps ALARM its default entry, `--commit-boot` makes Gentoo the default, `--update-boot` rewrites the boot settings and rebuilds the initramfs |
+| `scripts/fetch-stage3` | Download the latest arm64 stage3 and check Gentoo's signature on it; the install and VM scripts use it |
+| `scripts/move-sep-state.sh` | From Gentoo: move ALARM's Secure Enclave state over before Touch ID is first used |
 | `scripts/sync-pins.py` | Compare the overlay's pins with alarm-aurora's |
 | `scripts/manifest-dist.py` | Write Manifest DIST entries from local distfiles when Portage is not available |
 | `scripts/game-perf-log.py` | Log a running game's GPU busy time and per-thread CPU (P or E core), then say whether the GPU or one CPU thread limits it |

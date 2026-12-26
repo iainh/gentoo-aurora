@@ -2,37 +2,40 @@
 
 Touch ID works for `sudo`, for polkit prompts (mounting disks, network changes, `pkexec`) and for unlocking WayStep's lock screen. Everything else, such as the login screen, the text console, `su` and ssh, still takes the password. Like macOS, Touch ID wants your password once after every restart, and again after too many fingers that don't match. Logging in with your password is that first password, so after a normal login Touch ID is ready; with automatic login, the first password you type anywhere else counts.
 
-It takes Aurora's Secure Enclave stack from [aurora-overlay](https://github.com/iainh/aurora-overlay) and WayStep's lock screen and polkit agent from [extras-overlay](https://github.com/iainh/extras-overlay). This page covers installing them, the one step from ALARM that must come first, enrolling a finger and what to do when Touch ID refuses.
+It takes Aurora's Secure Enclave stack from [aurora-overlay](https://github.com/iainh/aurora-overlay). WayStep's lock screen and polkit agent are optional and come from a separate overlay, [extras-overlay](https://github.com/iainh/extras-overlay); without them, Touch ID works for `sudo` and in any other polkit agent that supports fprintd. This page covers installing them, the one step from ALARM that must come first, enrolling a finger and what to do when Touch ID refuses.
 
 ## 1. Before the first boot with the driver: take over ALARM's enclave identity
 
 The Secure Enclave identifies Linux by the boot volume, and ALARM and Gentoo boot through the same Stage 2, so the enclave sees them as one OS. ALARM's `aurora-sep` sets up that identity on ALARM's first boot, even with no finger enrolled. If Gentoo then loads the enclave driver with an empty `/var/lib`, the driver creates a second identity in the same slot and ALARM's stops working, and neither install can tell which enclave records are its own.
 
-So before Gentoo first loads the driver (before the first reboot after installing Touch ID below), move ALARM's state into Gentoo. Move it rather than copy it: the host state carries the enclave's anti-replay counters, and a copy goes stale the moment either system writes. From Gentoo, with the LUKS volume open as `/dev/mapper/root`:
+So before Gentoo first loads the driver (before the first reboot after installing Touch ID below), move ALARM's state into Gentoo. It has to move rather than be copied: the state carries the enclave's anti-replay counters, and a copy goes stale the moment either system writes. From Gentoo, in a checkout of this repository:
 
 ```sh
-sudo mount -o subvolid=5 /dev/mapper/root /mnt
-ls /mnt/root/var/lib | grep -E '^(aurora-sep|apple-sep)'
-for f in /mnt/root/var/lib/aurora-sep-*.bin /mnt/root/var/lib/apple-sep-*.bin; do
-  [ -e "$f" ] || continue
-  [ ! -e "/var/lib/${f##*/}" ] || { echo "/var/lib/${f##*/} exists, stop"; break; }
-  sudo mv "$f" /var/lib/
-done
-sudo umount /mnt
+sudo ./scripts/move-sep-state.sh --check   # says what it would move
+sudo ./scripts/move-sep-state.sh
 ```
 
-Leave ALARM's `/var/lib/aurora-sep/` directory behind: its markers record PAM edits made to ALARM's files, and Gentoo rebuilds the calibration itself. ALARM's `/var/lib/fprint` holds prints only if you enrolled in ALARM; move it too in that case. From then on ALARM must not load the driver again: delete ALARM (install guide, step 5) or run `systemctl disable aurora-sep.timer` in it. With no files to move, skip this step.
+The script first masks `aurora-sep.service`, `aurora-sep.timer` and `fprintd.service` in ALARM, so ALARM never loads the driver again. Disabling the timer alone would not do: fprintd starts the service too. Then it copies the state files and any prints enrolled in ALARM, compares the copies, and only then deletes ALARM's. If it is interrupted, run it again before you reboot.
+
+It refuses, and changes nothing, when:
+
+- the driver is already loaded, or Gentoo already has other enclave state;
+- ALARM's state is incomplete;
+- ALARM unlocks its disk with the enclave (the `aurora-sep` hook in its `mkinitcpio.conf`). Undo that in ALARM first.
+
+If ALARM has no enclave state, the script only masks the units. ALARM's `/var/lib/aurora-sep/` directory stays behind: its markers record PAM edits made to ALARM's files, and Gentoo rebuilds the calibration itself.
 
 ## 2. Install
 
 ```sh
 # Aurora's enclave driver loader, Touch ID setup, libfprint and fprintd
 echo 'sys-apps/aurora-meta touchid' | sudo tee -a /etc/portage/package.use/aurora-local
-# WayStep with its lock screen and polkit agent
-sudo emerge -av sys-apps/aurora-meta gui-wm/waystep-meta
+sudo emerge -av sys-apps/aurora-meta
 ```
 
-The kernel already builds the driver (`CONFIG_APPLE_SEP=m`). `waystep-lock` installs its fingerprint PAM service, `/etc/pam.d/waystep-lock-fingerprint`, and `waystep-polkit-agent` enables itself for every user's WayStep session. Without fprintd both of them simply take the password.
+The kernel already builds the driver (`CONFIG_APPLE_SEP=m`).
+
+For WayStep, add [extras-overlay](https://github.com/iainh/extras-overlay) and run `sudo emerge -av gui-wm/waystep-meta`. `waystep-lock` installs its fingerprint PAM service, `/etc/pam.d/waystep-lock-fingerprint`, and `waystep-polkit-agent` enables itself for every user's WayStep session. Without fprintd both of them simply take the password.
 
 Then add Touch ID to the PAM stacks, as root:
 
@@ -46,7 +49,7 @@ It adds `-auth sufficient pam_fprintd.so` in front of `/etc/pam.d/sudo`'s auth l
 -auth      sufficient   pam_fprintd.so
 ```
 
-To have `sudo` in a WayStep session ask in the polkit agent's window, as macOS's sudo asks for Touch ID in a window, add this line above the `pam_fprintd` line in `/etc/pam.d/sudo`:
+With WayStep, to have `sudo` ask in the polkit agent's window, as macOS's sudo asks for Touch ID in a window, add this line above the `pam_fprintd` line in `/etc/pam.d/sudo`:
 
 ```text
 -auth      sufficient   pam_waystep_sudo.so
@@ -60,7 +63,7 @@ Reboot. The enclave hands over to Linux once per boot, and `aurora-touchid-setup
 
 ## 3. Enrol a finger
 
-In a WayStep session, with the polkit agent running:
+In a graphical session with a polkit agent running:
 
 ```sh
 fprintd-enroll -f right-index-finger "$USER"
