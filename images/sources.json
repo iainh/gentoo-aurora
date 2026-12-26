@@ -1,0 +1,12 @@
+{
+  "aurora-platform": {
+    "source_url": "https://codeload.github.com/aurora-silicon/aurora-platform/tar.gz/94ff350e9f6370fc8ecc8263f1b17cd84c3f77af",
+    "archive_root": "aurora-platform-94ff350e9f6370fc8ecc8263f1b17cd84c3f77af",
+    "sha256": "13a9bf807c215b35675a1444269b73904896a67f7dfde0a5daf87b2100badc53"
+  },
+  "debian-aurora": {
+    "source_url": "https://codeload.github.com/aurora-silicon/debian-aurora/tar.gz/a72623f0e3c70b407d5680339b375dc33d3d9e24",
+    "archive_root": "debian-aurora-a72623f0e3c70b407d5680339b375dc33d3d9e24",
+    "sha256": "ea3b6d69f53dc95b16912f47f2b88af5f3ad51e4ea916e55e471264129d3cab4"
+  }
+}

@@ -1,0 +1,16 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# Create the key that signs a build's binary packages, once.
+#
+# The key lives in cache/signing/gnupg and its public half in
+# cache/signing/public.asc. An image only trusts it while it is built.
+set -euo pipefail
+root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+export GNUPGHOME=$root/cache/signing/gnupg
+public=$root/cache/signing/public.asc
+if [[ ! -s $public ]]; then
+  install -d -m 0700 "$GNUPGHOME"
+  gpg --batch --pinentry-mode loopback --passphrase '' --quick-generate-key \
+    'gentoo-aurora image build (local only)' rsa4096 sign 1y
+  gpg --batch --armor --export > "$public"
+fi

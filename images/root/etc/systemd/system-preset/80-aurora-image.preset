@@ -1,0 +1,31 @@
+# The units an Aurora image turns on or off beyond its packages' own presets.
+# Gentoo's ebuilds enable nothing, and its 99-default.preset disables every
+# unit no preset names. An installation's first boot applies all presets, and
+# the image build fails if that would still change a unit.
+
+# NetworkManager runs the network, with systemd-resolved for DNS.
+enable NetworkManager.service
+enable NetworkManager-dispatcher.service
+enable NetworkManager-wait-online.service
+enable systemd-resolved.service
+enable systemd-resolved-monitor.socket
+enable systemd-resolved-varlink.socket
+disable systemd-networkd*
+disable systemd-network-generator.service
+
+# polkit's agent helper, on releases that run it through this socket.
+enable polkit-agent-helper.socket
+
+# SSD trim, also through an encrypted root.
+enable fstrim.timer
+
+# GRUB boots the system; there is no systemd-boot to update.
+disable systemd-boot-update.service
+disable systemd-boot-clear-sysfail.service
+
+# No audit daemon runs; this socket would make journald log every audit record.
+disable systemd-journald-audit.socket
+
+# Remote login is the owner's choice.
+disable sshd.service
+disable sshd.socket
