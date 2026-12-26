@@ -22,13 +22,22 @@ TARGET=/mnt/gentoo
 TOP=/mnt/aurora-top
 SUBVOL=${GENTOO_SUBVOL:-gentoo}
 STAGE3_FLAVOUR=desktop-systemd
-MIRROR=${GENTOO_MIRROR:-https://distfiles.gentoo.org}
-AUTOBUILDS="$MIRROR/releases/arm64/autobuilds"
 HERE=$(cd "$(dirname "$0")/.." && pwd)
 OVERLAY_URL=https://github.com/iainh/aurora-overlay.git
 
 die() { echo "install-from-alarm: $*" >&2; exit 1; }
 step() { printf '\n==> %s\n' "$*"; }
+
+# mount_at DIR UUID FSROOT MOUNT_ARGUMENTS...: mount DIR, or accept what is
+# mounted there only if it is that file system and subvolume.
+mount_at() {
+    local dir=$1 want="$2 $3"
+    shift 3
+    mkdir -p "$dir"
+    mountpoint -q "$dir" || mount "$@" "$dir"
+    [[ $(findmnt -nro UUID,FSROOT --mountpoint "$dir") == "$want" ]] ||
+        die "$dir is mounted from somewhere else (expected: $want); unmount it first"
+}
 
 overlay=${1:-$OVERLAY_URL}
 if [[ $overlay != "$OVERLAY_URL" ]]; then
@@ -36,6 +45,7 @@ if [[ $overlay != "$OVERLAY_URL" ]]; then
         die "usage: $0 [/path/to/aurora-overlay git checkout]"
     [[ $(<"$overlay/profiles/repo_name") == aurora ]] || die "$overlay is not the aurora overlay"
 fi
+[[ $SUBVOL =~ ^[A-Za-z0-9._-]+$ && $SUBVOL != .* ]] || die "GENTOO_SUBVOL must be a plain name"
 [[ $EUID == 0 ]] || die "run as root"
 [[ $(uname -m) == aarch64 ]] || die "run on the Mac, under Aurora ALARM"
 grep -aq 'apple,' /proc/device-tree/compatible 2>/dev/null || die "this is not an Apple Silicon Mac"
@@ -62,41 +72,40 @@ if [[ $root_dev == /dev/mapper/* ]]; then
 fi
 
 step "Creating btrfs subvolume '$SUBVOL'"
-mkdir -p "$TOP"
-mountpoint -q "$TOP" || mount -o subvolid=5 "$root_dev" "$TOP"
+[[ $(findmnt -nro FSROOT /) != "/$SUBVOL" ]] || die "this system is running from '$SUBVOL'"
+mount_at "$TOP" "$root_uuid" / -o subvolid=5 "$root_dev"
+# Says that this script made the subvolume, and whether the stage3 is
+# unpacked. Roots from before it existed have root/aurora-layout instead.
+marker=$TOP/$SUBVOL/.gentoo-aurora
 if [[ -e $TOP/$SUBVOL ]]; then
     [[ -n ${RESUME:-} ]] || die "$TOP/$SUBVOL exists; set RESUME=1 to reuse it"
+    if [[ ! -e $marker ]]; then
+        grep -qx "SUBVOL=$SUBVOL" "$TOP/$SUBVOL/root/aurora-layout" 2>/dev/null ||
+            die "$TOP/$SUBVOL was not made by this script; choose another name with GENTOO_SUBVOL"
+        echo unpacked > "$marker"
+    fi
 else
     btrfs subvolume create "$TOP/$SUBVOL"
+    echo empty > "$marker"
 fi
 
-step "Fetching and verifying the stage3"
-work=/var/tmp/gentoo-stage3
-mkdir -p "$work"
-latest=$(curl -fsSL "$AUTOBUILDS/latest-stage3-arm64-$STAGE3_FLAVOUR.txt" |
-    awk '/^[0-9].*\.tar\.xz /{print $1; exit}')
-[[ -n $latest ]] || die "cannot find the latest stage3-arm64-$STAGE3_FLAVOUR"
-tarball=$work/${latest##*/}
-[[ -s $tarball ]] || curl -fL --retry 3 -o "$tarball" "$AUTOBUILDS/$latest"
-curl -fsSL -o "$tarball.asc" "$AUTOBUILDS/$latest.asc"
-export GNUPGHOME=$work/gnupg
-install -d -m 700 "$GNUPGHOME"
-gpg --quiet --auto-key-locate=clear,nodefault,wkd --locate-keys releng@gentoo.org
-gpg --verify "$tarball.asc" "$tarball" || die "stage3 signature did not verify"
-
-if [[ -z $(ls -A "$TOP/$SUBVOL") ]]; then
+if [[ $(<"$marker") != unpacked ]]; then
+    step "Fetching and verifying the stage3"
+    work=$(mktemp -d /var/tmp/gentoo-stage3.XXXXXX)
+    trap 'rm -rf "$work"' EXIT
+    tarball=$("$HERE/scripts/fetch-stage3" "$STAGE3_FLAVOUR" "$work")
     step "Unpacking $(basename "$tarball")"
     tar xpf "$tarball" --xattrs-include='*.*' --numeric-owner -C "$TOP/$SUBVOL"
+    echo unpacked > "$marker"
+    rm -rf "$work"
+    trap - EXIT
 fi
 [[ -L $TOP/$SUBVOL/lib ]] || die "the stage3 is not merged-usr; update-m1n1 needs /usr/lib/modules"
 
 step "Mounting the Gentoo root at $TARGET"
-mkdir -p "$TARGET"
-mountpoint -q "$TARGET" || mount -o "subvol=$SUBVOL,compress=zstd:1" "$root_dev" "$TARGET"
-mkdir -p "$TARGET/boot"
-mountpoint -q "$TARGET/boot" || mount "UUID=$boot_uuid" "$TARGET/boot"
-mkdir -p "$TARGET/boot/efi"
-mountpoint -q "$TARGET/boot/efi" || mount "UUID=$efi_uuid" "$TARGET/boot/efi"
+mount_at "$TARGET" "$root_uuid" "/$SUBVOL" -o "subvol=$SUBVOL,compress=zstd:1" "$root_dev"
+mount_at "$TARGET/boot" "$boot_uuid" / "UUID=$boot_uuid"
+mount_at "$TARGET/boot/efi" "$efi_uuid" / "UUID=$efi_uuid"
 for fs in proc sys dev run; do
     mountpoint -q "$TARGET/$fs" || mount --rbind "/$fs" "$TARGET/$fs"
     mount --make-rslave "$TARGET/$fs"

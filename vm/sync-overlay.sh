@@ -27,10 +27,20 @@ install -Dm644 -t "$target/etc/fonts/conf.d" "$tooling"/fonts/*.conf
 sed -i 's/^auto-sync = yes$/auto-sync = no/' "$portage/repos.conf/aurora.conf"
 
 # Rewrite the block this tooling appended to make.conf.
-sed -i '/^# aurora (gentoo-aurora)$/,$d' "$portage/make.conf"
+conf=$portage/make.conf
+if grep -qx '# end aurora (gentoo-aurora)' "$conf"; then
+    sed -i '/^# aurora (gentoo-aurora)$/,/^# end aurora (gentoo-aurora)$/d' "$conf"
+elif grep -qx '# aurora (gentoo-aurora)' "$conf"; then
+    # Blocks from before the end marker ran to the end of the file, with any
+    # settings added after them.
+    cp -p "$conf" "$conf.before-sync"
+    sed -i '/^# aurora (gentoo-aurora)$/,$d' "$conf"
+    echo "Copy back settings you added after the aurora block from $conf.before-sync"
+fi
 {
     printf '# aurora (gentoo-aurora)\n'
     cat "$tooling/portage/make.conf.aurora"
     cat "$tooling/vm/make.conf.vm"
-} >> "$portage/make.conf"
+    printf '# end aurora (gentoo-aurora)\n'
+} >> "$conf"
 echo "synced overlay and Portage configuration into $target"
