@@ -1,0 +1,4 @@
+# Every user's sound server.
+enable pipewire.socket
+enable pipewire-pulse.socket
+enable wireplumber.service

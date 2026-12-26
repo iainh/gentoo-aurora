@@ -1,0 +1,13 @@
+
+# aurora (gentoo-aurora images/grub.default)
+# The kernel's messages stay hidden. The g15_plus_support options give the
+# M3-and-later GPU to drm_aurora rather than the older aurora driver.
+GRUB_CMDLINE_LINUX="drm_aurora.g15_plus_support=1 aurora.g15_plus_support=0 user4k=on console=tty0 plymouth.ignore-serial-consoles quiet loglevel=3 rd.udev.log_level=3 systemd.show_status=auto"
+# MTE stays off on the M5 (T8142) until Aurora qualifies it there.
+if [ -r /proc/device-tree/compatible ] && tr '\0' '\n' < /proc/device-tree/compatible | grep -qx 'apple,t8142'; then
+  GRUB_CMDLINE_LINUX="$GRUB_CMDLINE_LINUX arm64.nomte"
+fi
+# The firmware console keeps aura's logo on screen; gfxterm would clear it.
+GRUB_TERMINAL_OUTPUT=console
+GRUB_TIMEOUT=1
+GRUB_TIMEOUT_STYLE=hidden

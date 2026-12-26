@@ -1,0 +1,3 @@
+# Gentoo ships this rule for system units only; without it the first boot
+# would enable every user unit installed.
+disable *

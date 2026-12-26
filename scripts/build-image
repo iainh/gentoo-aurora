@@ -1,0 +1,266 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# Build and seal a Gentoo image for the native Aurora installer.
+#
+#   scripts/build-image PROFILE      (PROFILE: minimal)
+#
+# Installs the packages scripts/build-packages left in out/binpkgs, and
+# Gentoo's own binary packages, onto the stage3 images/base.json pins, then
+# seals the result with aurora-platform's images/finalize-image. The image
+# carries the commit checked out in $AURORA_OVERLAY (default
+# ../aurora-overlay). Writes out/gentoo-PROFILE-filesystems.tar.zst, which
+# aurora-installer's payload scripts read. See docs/images.md.
+#
+# Requires a disposable privileged native AArch64 Linux builder.
+#
+# Ported from https://github.com/nagasrinath/gentoo-aurora scripts/build-image
+# (MIT, Copyright Aurora Silicon), which follows alarm-aurora's and
+# debian-aurora's.
+set -euo pipefail
+trap 'status=$?; echo "build-image failed ($status) at line $LINENO: $BASH_COMMAND" >&2; exit "$status"' ERR
+root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+desktop=${1:?profile required (minimal)}
+[[ -f $root/images/packages-$desktop ]] || { echo "build-image: no profile $desktop" >&2; exit 2; }
+profile=gentoo-$desktop
+# shellcheck source=scripts/gentoo-root.sh
+. "$root/scripts/gentoo-root.sh"
+# An image serves every Mac, whichever one builds it.
+export AURORA_DEVICE_TREE_COMPATIBLE=/nonexistent
+binhost=$root/out/binpkgs
+[[ -s $binhost/Packages ]] || { echo "build-image: run scripts/build-packages $desktop first" >&2; exit 1; }
+# Installed systems sync the overlay with git, so the image may only carry
+# committed ebuilds.
+overlay_url=$(sed -n 's/^sync-uri = //p' "$root/portage/repos.conf/aurora.conf")
+if [[ -n $(git -C "$overlay" status --porcelain) ]]; then
+  echo "build-image: commit the changes in $overlay first" >&2
+  exit 1
+fi
+
+work=$root/out/$profile
+sealed=$root/out/$profile-installer
+[[ ! -e $work && ! -e $sealed ]] || { echo "build-image: remove $work and $sealed first" >&2; exit 1; }
+mkdir -p "$work"
+image=$work/aurora.raw
+# An EFI partition, an ext4 /boot (XBOOTLDR) and a btrfs root, in 4096-byte
+# sectors as on the Mac's SSD. The installer grows the root to the space the
+# owner chooses; this only has to hold the system and a kernel update.
+truncate -s 10G "$image"
+printf 'label: gpt\nsector-size: 4096\n\nstart=2048,size=131072,type=U\nsize=262144,type=BC13C2FF-59E6-4262-A352-B275FD6F7172\ntype=B921B045-1DF0-41C3-AF44-4C6F280D3FAE\n' |
+  sfdisk --sector-size 4096 "$image"
+loop='' server='' mountbase=$(mktemp -d)
+target=$mountbase/root
+verify=$mountbase/verify
+cleanup() {
+  local status=$? clean=1 path
+  trap - EXIT
+  [[ -z $server ]] || kill "$server" 2>/dev/null || true
+  for path in "$target" "$verify" "$mountbase"; do
+    if mountpoint -q "$path"; then umount -R "$path" || clean=0; fi
+  done
+  if (( clean )); then
+    [[ -z $loop ]] || losetup -d "$loop" 2>/dev/null || true
+    rm -rf "$mountbase"
+  else
+    echo "Image mounts remain at $mountbase" >&2
+    status=1
+  fi
+  exit "$status"
+}
+trap cleanup EXIT
+# Private, so the image's mounts never reach other mount namespaces, which
+# would keep its file systems busy after umount.
+mount --bind "$mountbase" "$mountbase"
+mount --make-private "$mountbase"
+mkdir -p "$target" "$verify"
+
+loop=$(losetup --find --show --partscan --sector-size 4096 "$image")
+udevadm settle 2>/dev/null || true
+for partition in "${loop}p"{1..3}; do
+  [[ -b $partition ]] || { echo "losetup --partscan left no $partition" >&2; exit 1; }
+done
+mkfs.vfat -F32 -n AURORA_EFI "${loop}p1"
+mkfs.ext4 -F -L AURORA_BOOT "${loop}p2"
+mkfs.btrfs -f -L AURORA_ROOT -s 4096 -n 16384 "${loop}p3"
+mount "${loop}p3" "$target"
+btrfs subvolume create "$target/root"
+btrfs subvolume create "$target/home"
+umount "$target"
+mount -o subvol=root,compress=zstd:1 "${loop}p3" "$target"
+
+unpack_base "$desktop" "$target"
+mkdir -p "$target"/{dev,proc,sys,run,boot,home}
+mount "${loop}p2" "$target/boot"
+mkdir -p "$target/boot/efi" "$target/boot/grub"
+mount "${loop}p1" "$target/boot/efi"
+mount --rbind /dev "$target/dev"
+mount --make-rslave "$target/dev"
+mount -t proc proc "$target/proc"
+mount --rbind /sys "$target/sys"
+mount --make-rslave "$target/sys"
+mount -t tmpfs tmpfs "$target/run"
+rm -f "$target/etc/resolv.conf"
+cp -L /etc/resolv.conf "$target/etc/resolv.conf"
+# Portage's downloads and build directories stay on the builder.
+mkdir -p "$root/cache/distfiles" "$work"/{binhost,binpkgs,tmp}
+for cache in "$root/cache/distfiles:var/cache/distfiles" "$work/binhost:var/cache/binhost" \
+  "$work/binpkgs:var/cache/binpkgs" "$work/tmp:var/tmp/portage"; do
+  install -d "$target/${cache#*:}"
+  mount --bind "${cache%%:*}" "$target/${cache#*:}"
+  chroot "$target" chown portage:portage "/${cache#*:}"
+done
+
+# The overlay at its checked-out commit, on a main branch that tracks
+# GitHub's: Portage's git sync refuses a checkout without an upstream, which
+# a clone of CI's detached checkout would be.
+aurora=$target/var/db/repos/aurora
+git init --quiet --initial-branch=main "$aurora"
+git -C "$aurora" fetch --quiet --depth 1 "file://$overlay" HEAD
+git -C "$aurora" reset --quiet --hard FETCH_HEAD
+git -C "$aurora" remote add origin "$overlay_url"
+git -C "$aurora" update-ref refs/remotes/origin/main HEAD
+git -C "$aurora" branch --quiet --set-upstream-to=origin/main main
+chroot "$target" chown -R portage:portage /var/db/repos/aurora
+configure_portage "$desktop" "$target"
+
+# Portage reaches out/binpkgs over loopback, as it would a remote host.
+port=$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
+python3 -m http.server --bind 127.0.0.1 --directory "$binhost" "$port" >/dev/null 2>&1 &
+server=$!
+curl -fsS --retry 10 --retry-connrefused --retry-delay 1 -o /dev/null "http://127.0.0.1:$port/Packages"
+printf '[aurora-build]\npriority = 10\nsync-uri = http://127.0.0.1:%s\nlocation = /var/cache/binhost/aurora-build\nverify-signature = true\n' \
+  "$port" > "$target/etc/portage/binrepos.conf/aurora-build.conf"
+trust_key "$target" "$root/cache/signing/public.asc"
+
+mapfile -t packages < <(image_packages "$desktop")
+install_packages() {
+  chroot "$target" emerge --quiet-build=y --update --deep --newuse --getbinpkg --usepkg --with-bdeps=n \
+    "$@" @world "${packages[@]}"
+}
+# Resolve once first, which fails at once on what no retry can fix.
+install_packages --pretend --quiet
+for attempt in 1 2 3; do
+  install_packages --fetchonly --quiet && break
+  (( attempt < 3 ))
+  sleep 30
+done
+install_packages
+chroot "$target" emerge --quiet --depclean --with-bdeps=n
+
+# en_US.UTF-8 and a US keymap; first boot may change both.
+printf 'en_US.UTF-8 UTF-8\n' >> "$target/etc/locale.gen"
+chroot "$target" locale-gen
+printf 'LANG=en_US.UTF-8\n' > "$target/etc/locale.conf"
+chroot "$target" eselect locale set en_US.utf8
+[[ -s $target/etc/vconsole.conf ]] || printf 'KEYMAP=us\n' > "$target/etc/vconsole.conf"
+
+# The image has no account and no machine identity; aurora-firstboot creates
+# the owner in wheel.
+chroot "$target" usermod -L root
+rm -f "$target"/etc/ssh/ssh_host_* "$target/var/lib/systemd/random-seed" "$target/etc/hostname"
+printf 'uninitialized\n' > "$target/etc/machine-id"
+
+# The image's own settings (images/root), then every preset in full, so the
+# units already are in the state the first boot would give them.
+cp -r --no-preserve=ownership "$root/images/root/." "$target/"
+chroot "$target" systemctl preset-all --preset-mode=full
+chroot "$target" systemctl preset-all --global --preset-mode=full
+chroot "$target" systemctl set-default multi-user.target
+ln -sfn /run/systemd/resolve/stub-resolv.conf "$target/etc/resolv.conf"
+
+root_uuid=$(blkid -s UUID -o value "${loop}p3")
+boot_uuid=$(blkid -s UUID -o value "${loop}p2")
+efi_uuid=$(blkid -s UUID -o value "${loop}p1")
+cat > "$target/etc/fstab" <<EOF
+UUID=$root_uuid / btrfs subvol=root,compress=zstd:1 0 0
+UUID=$root_uuid /home btrfs subvol=home,compress=zstd:1 0 0
+UUID=$boot_uuid /boot ext4 defaults 0 2
+UUID=$efi_uuid /boot/efi vfat umask=0077 0 2
+EOF
+
+# Name the root by file system UUID, which the installer rewrites, not by the
+# partition UUID Gentoo's default asks for.
+sed -i '/^GRUB_DISABLE_LINUX_PARTUUID=/d' "$target/etc/default/grub"
+cat "$root/images/grub.default" >> "$target/etc/default/grub"
+kernels=("$target"/usr/lib/modules/*)
+(( ${#kernels[@]} == 1 ))
+kernel=${kernels[0]##*/}
+[[ -f $target/boot/kernel-$kernel && -f $target/boot/initramfs-$kernel.img ]]
+chroot "$target" grub-install --target=arm64-efi --efi-directory=/boot/efi --removable --no-nvram
+chroot "$target" grub-mkconfig -o /boot/grub/grub.cfg
+grep -Eq "^\s*linux\s+/kernel-$kernel root=UUID=$root_uuid .*rootflags=subvol=root .*user4k=on" \
+  "$target/boot/grub/grub.cfg"
+
+# Stage 2: aura, U-Boot and every board's device tree. In the C locale the
+# J616s's tethered tree sorts before its main one, and aura boots the last
+# tree of a board. unpack_base turned update-aura off until now.
+rm "$target/etc/default/update-aura"
+mkdir -p "$target/boot/efi/m1n1"
+LC_ALL=C chroot "$target" update-aura /boot/efi/m1n1/boot.bin
+# Kernel updates regenerate grub.cfg; have their hook confine it again.
+printf '\nAURORA_HARDEN_GRUB=1\n' >> "$target/etc/default/update-m1n1"
+
+# Nothing the build used stays. Each Mac makes its own Portage keyring.
+kill "$server"
+server=''
+rm -rf "$target/etc/portage/binrepos.conf/aurora-build.conf" "$target/etc/portage/gnupg" \
+  "$target/etc/kernel/install.d/05-check-chroot.install"
+for path in var/tmp/portage var/cache/binhost var/cache/binpkgs var/cache/distfiles; do
+  umount "$target/$path"
+done
+rm -rf "${work:?}"/{binhost,binpkgs,tmp}
+
+# finalize-image checks that applying presets changes nothing, but not for
+# units that are on or off against a preset.
+against=$(chroot "$target" systemctl list-unit-files --no-legend --no-pager |
+  awk '($2 == "enabled" && $3 == "disabled") || ($2 == "disabled" && $3 == "enabled")')
+if [[ -n $against ]]; then
+  printf 'Units differ from their presets:\n%s\n' "$against" >&2
+  exit 1
+fi
+python3 "$root/scripts/check-basics.py" --root "$target" --overlay-url "$overlay_url"
+btrfs filesystem sync "$target"
+sync
+umount -R "$target"
+losetup -d "$loop"
+udevadm settle 2>/dev/null || true
+for _ in $(seq 50); do
+  [[ -n $(losetup -j "$image") ]] || break
+  sleep 0.1
+done
+[[ -z $(losetup -j "$image") ]] || { echo "the loop device for $image did not detach" >&2; exit 1; }
+loop=''
+
+# The shared finalizer. images/finalize-image-gentoo.patch is aurora-platform
+# #179's change to it; drop the patch once the pinned commit has it.
+finalizer=$work/aurora-platform
+cp -r "$(python3 "$root/scripts/fetch-pin.py" aurora-platform)" "$finalizer"
+patch -d "$finalizer" -p1 --batch --fuzz=0 < "$root/images/finalize-image-gentoo.patch"
+bash "$finalizer/images/finalize-image" "$image" "$profile" "$sealed"
+# dracut leaves out what it cannot find without a word. aurora-initrd-root
+# needs util-linux's tools, and without the display modules a Mac that boots
+# slowly shows nothing.
+inventory=$sealed/initramfs-inventory.txt
+if grep -q -- ' -> busybox$' "$inventory"; then
+  echo 'the initramfs contains busybox applets' >&2
+  exit 1
+fi
+for module in appledrm mux-apple-display-crossbar i2c-pasemi-platform tps6598x sn201202x \
+  phy-apple-atc phy-apple-t6040-usb2 atc-t6050-dp phy-apple-dptx; do
+  grep -Eq -- "/$module\.ko(\.(gz|xz|zst))?\$" "$inventory" ||
+    { echo "the initramfs lacks $module.ko" >&2; exit 1; }
+done
+# The Stage 2 files the Stage 1 on M3 and later Macs loads.
+packaging=$(python3 "$root/scripts/fetch-pin.py" debian-aurora)
+python3 "$packaging/scripts/prepare-ctxr-stage2.py" "$sealed/esp/m1n1"
+
+# Check the files the installer writes, too.
+python3 "$root/scripts/check-basics.py" --esp "$sealed/esp" --boot-image "$sealed/boot.img" --boot-uuid "$boot_uuid"
+btrfs check --readonly "$sealed/root.img"
+mount -o ro,loop,subvol=root "$sealed/root.img" "$verify"
+python3 "$root/scripts/check-basics.py" --root "$verify" --overlay-url "$overlay_url"
+umount "$verify"
+git -C "$overlay" rev-parse HEAD > "$sealed/aurora-overlay.commit"
+archive=$root/out/$profile-filesystems.tar.zst
+tar --sparse -C "$sealed" -cf - . | zstd -T0 -3 -f -o "$archive"
+(cd "$root/out" && sha256sum "${archive##*/}" > "${archive##*/}.sha256")
+echo "Image: $archive"

@@ -1,0 +1,116 @@
+# SPDX-License-Identifier: MIT
+name: Installer image
+# Builds the packages and the image for the native Aurora installer. The
+# artifacts are candidates for testing; nothing is published.
+on:
+  workflow_dispatch:
+    inputs:
+      overlay-ref:
+        description: aurora-overlay branch, tag or commit the image carries
+        default: main
+      packages-run:
+        description: Start from the packages of this earlier run (its ID), and compile only what changed
+        default: ''
+  pull_request:
+    paths:
+      - .github/workflows/image.yml
+      - images/**
+      - portage/repos.conf/**
+      - scripts/build-*
+      - scripts/check-basics.py
+      - scripts/dev-signing-key
+      - scripts/fetch-*
+      - scripts/gentoo-root.sh
+permissions:
+  contents: read
+  # Reading another run's packages artifact (packages-run).
+  actions: read
+concurrency:
+  group: image-${{ github.ref }}
+  cancel-in-progress: true
+defaults:
+  run:
+    shell: bash
+env:
+  # The builders run as root in a container; the checkouts belong to the runner.
+  SETUP: |
+    apt-get update -qq
+    DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends btrfs-progs \
+      ca-certificates curl dosfstools e2fsprogs fdisk git gnupg gpgv mount patch python3 udev \
+      util-linux xz-utils zstd >/dev/null
+    git config --global --add safe.directory "*"
+jobs:
+  build:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          path: gentoo-aurora
+          persist-credentials: false
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          repository: iainh/aurora-overlay
+          ref: ${{ inputs.overlay-ref || 'main' }}
+          path: aurora-overlay
+          persist-credentials: false
+      - name: Make room on the runner
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /opt/hostedtoolcache /usr/local/.ghcup
+          df -h /
+      - if: inputs.packages-run
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: packages-minimal
+          path: gentoo-aurora
+          run-id: ${{ inputs.packages-run }}
+          github-token: ${{ github.token }}
+      - name: Build the packages
+        run: |
+          set -o pipefail
+          docker run --rm --privileged -v "$PWD:/src" -w /src/gentoo-aurora -e SETUP debian:testing \
+            bash -euo pipefail -c '
+              eval "$SETUP"
+              if [[ -f packages.tar ]]; then tar -xf packages.tar; rm packages.tar; fi
+              scripts/build-packages minimal
+              rm -rf cache/buildroot
+            ' 2>&1 | tee packages.log
+          df -h /
+      # Also after a failure, so packages-run can continue from what was built.
+      # The signing key goes along: it was made for these packages, and an
+      # image trusts it only while it is built.
+      - name: Keep the packages
+        if: always()
+        run: sudo tar -C gentoo-aurora -cf gentoo-aurora/packages.tar out/binpkgs cache/signing
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: packages-minimal
+          path: gentoo-aurora/packages.tar
+          compression-level: 0
+          retention-days: 14
+      - name: Build and seal the image
+        run: |
+          set -o pipefail
+          sudo rm gentoo-aurora/packages.tar
+          docker run --rm --privileged --ipc=host -v /dev:/dev -v /run/udev:/run/udev:ro -v "$PWD:/src" \
+            -w /src/gentoo-aurora -e SETUP debian:testing bash -euo pipefail -c '
+              eval "$SETUP"
+              scripts/build-image minimal
+            ' 2>&1 | tee image.log
+          df -h /
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: gentoo-minimal-image
+          compression-level: 0
+          path: |
+            gentoo-aurora/out/gentoo-minimal-filesystems.tar.zst*
+            gentoo-aurora/out/gentoo-minimal-installer/image.json
+            gentoo-aurora/out/gentoo-minimal-installer/packages.txt
+          retention-days: 14
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: logs
+          path: '*.log'
+          retention-days: 14

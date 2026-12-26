@@ -1,0 +1,12 @@
+sys-apps/aurora-meta
+app-admin/sudo
+app-portage/gentoolkit
+dev-vcs/git
+net-misc/networkmanager
+net-misc/openssh
+net-wireless/bluez
+net-wireless/wireless-regdb
+sys-apps/bolt
+sys-fs/btrfs-progs
+sys-fs/cryptsetup
+sys-fs/dosfstools

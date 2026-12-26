@@ -1,0 +1,89 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# Build the binary packages an image installs, in a clean Gentoo build root.
+#
+#   scripts/build-packages PROFILE [ATOM...]      (PROFILE: minimal)
+#
+# The build root (cache/buildroot/PROFILE) is the stage3 and repository
+# snapshot images/base.json pins, with the aurora-overlay checkout in
+# $AURORA_OVERLAY (default ../aurora-overlay) mounted read-only. Gentoo's
+# binary package host provides every package it builds with the profile's USE
+# flags. The rest is compiled, signed with scripts/dev-signing-key's key and
+# copied to out/binpkgs, which scripts/build-image installs from. A later run
+# reuses those packages, except the ATOMs, which it compiles again.
+#
+# Requires root on native AArch64 Linux.
+set -euo pipefail
+trap 'status=$?; echo "build-packages failed ($status) at line $LINENO: $BASH_COMMAND" >&2; exit "$status"' ERR
+root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+profile=${1:?profile required (minimal)}
+shift
+[[ -f $root/images/packages-$profile ]] || { echo "build-packages: no profile $profile" >&2; exit 2; }
+# shellcheck source=scripts/gentoo-root.sh
+. "$root/scripts/gentoo-root.sh"
+
+bash "$root/scripts/dev-signing-key"
+signing=$root/cache/signing
+fingerprint=$(GNUPGHOME=$signing/gnupg gpg --batch --with-colons --list-secret-keys |
+  awk -F: '$1 == "fpr" && !seen++ { print $10 }')
+[[ $fingerprint =~ ^[0-9A-F]{40}$ ]]
+
+buildroot=$root/cache/buildroot/$profile
+output=$root/out/binpkgs
+stamp=$(sha256sum "$root/images/base.json")
+if [[ $(cat "$buildroot/.aurora-base" 2>/dev/null) != "$stamp" ]]; then
+  rm -rf "$buildroot"
+  mkdir -p "$buildroot"
+  unpack_base "$profile" "$buildroot"
+  printf '%s\n' "$stamp" > "$buildroot/.aurora-base"
+fi
+mkdir -p "$output" "$root/cache/distfiles"
+
+mounts=()
+cleanup() {
+  local status=$? index
+  trap - EXIT
+  for (( index = ${#mounts[@]} - 1; index >= 0; index-- )); do
+    umount -R "${mounts[index]}" 2>/dev/null || umount -l "${mounts[index]}" || true
+  done
+  exit "$status"
+}
+trap cleanup EXIT
+bind() {
+  install -d "$buildroot$2"
+  mount --rbind "$1" "$buildroot$2"
+  mounts+=("$buildroot$2")
+  mount --make-rslave "$buildroot$2"
+}
+bind /dev /dev
+bind /sys /sys
+mount -t proc proc "$buildroot/proc"; mounts+=("$buildroot/proc")
+mount -t tmpfs tmpfs "$buildroot/run"; mounts+=("$buildroot/run")
+# Portage serializes signing with a lock there.
+install -d "$buildroot/run/lock"
+bind "$overlay" /var/db/repos/aurora
+mount -o remount,bind,ro "$buildroot/var/db/repos/aurora"
+bind "$root/cache/distfiles" /var/cache/distfiles
+bind "$output" /var/cache/binpkgs
+bind "$signing/gnupg" /var/lib/aurora-signing
+rm -f "$buildroot/etc/resolv.conf"
+cp -L /etc/resolv.conf "$buildroot/etc/resolv.conf"
+chroot "$buildroot" chown portage:portage /var/cache/distfiles /var/cache/binpkgs
+
+configure_portage "$profile" "$buildroot"
+cat >> "$buildroot/etc/portage/make.conf" <<EOF
+FEATURES="\${FEATURES} buildpkg binpkg-signing binpkg-multi-instance"
+BINPKG_FORMAT="gpkg"
+BINPKG_GPG_SIGNING_GPG_HOME="/var/lib/aurora-signing"
+BINPKG_GPG_SIGNING_KEY="0x$fingerprint"
+EOF
+trust_key "$buildroot" "$signing/public.asc"
+
+mapfile -t packages < <(image_packages "$profile")
+rebuild=()
+(( $# == 0 )) || rebuild=(--usepkg-exclude "$*")
+chroot "$buildroot" emaint binhost --fix >/dev/null
+chroot "$buildroot" emerge --quiet-build=y --update --deep --newuse --getbinpkg --usepkg \
+  "${rebuild[@]}" @world "${packages[@]}" "$@"
+chroot "$buildroot" emaint binhost --fix >/dev/null
+echo "Binary packages: $output"

@@ -1,0 +1,26 @@
+{
+  "release_key": "keys/gentoo-release.asc",
+  "release_key_fingerprints": {
+    "stage3": "13EBBDBEDE7A12775DFDB1BABB572E0E2D182910",
+    "snapshot": "DCD05B71EAB94199527F44ACDB6B8C1F96D8BF6D"
+  },
+  "stage3": {
+    "release": "20261220T234601Z",
+    "base_url": "https://distfiles.gentoo.org/releases/arm64/autobuilds",
+    "variants": {
+      "systemd": {
+        "file": "stage3-arm64-systemd-20261220T234601Z.tar.xz",
+        "sha512": "75028cf3b6bb08313c2f710eb029f6e94453dfd9e4d2190d651ce3f3dfe5e55fc383d967d22300d7a1e814da3dca31e16da3962d094f241b5c6be8a8e9c9daad"
+      }
+    },
+    "profiles": {
+      "gentoo-minimal": "systemd"
+    }
+  },
+  "snapshot": {
+    "date": "20261221",
+    "url": "https://distfiles.gentoo.org/snapshots/gentoo-20261221.tar.xz",
+    "sha512": "9ef19165ce3c262307c736a2be0a15cac32c618c99725c19453aaa9358c27a6512be2199c78e257b1f126afa667a6282f199d1ab8df389a2283ee0605d649939"
+  },
+  "binhost": "https://distfiles.gentoo.org/releases/arm64/binpackages/23.0/arm64"
+}
