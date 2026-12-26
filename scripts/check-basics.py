@@ -13,10 +13,10 @@ checks as https://github.com/nagasrinath/gentoo-aurora reads them for Gentoo
   power button  a short press suspends and a long one powers off
   ssh           no ssh unit is enabled; remote login is the owner's choice
   units         no unit file or drop-in is executable (systemd warns every boot)
-  privileges    sudo, su, passwd and mount keep their set-user-ID bit, and
-                polkit's agent helper can run as root
-  portage       the overlay can sync, the profile is Aurora's, unsigned binary
-                packages are refused, and nothing of the build is left
+  privileges    sudo, su, passwd and mount are root's and keep their
+                set-user-ID bit, and polkit's agent helper can run as root
+  portage       the overlay can sync, the profile is Aurora's, binary packages
+                come signed from Gentoo's host, and nothing of the build is left
   stage2        kernel updates write Stage 2 and confine GRUB's lookups again
   boot          GRUB finds /boot by file system UUID on the startup disk only
 """
@@ -24,6 +24,7 @@ import argparse
 import os
 from pathlib import Path, PurePosixPath
 import re
+import stat
 import subprocess
 import sys
 
@@ -174,8 +175,14 @@ POLKIT_HELPER = '/usr/lib/polkit-1/polkit-agent-helper-1'
 POLKIT_SOCKET = 'polkit-agent-helper.socket'
 
 
+def setuid_root(path):
+    """Whether path is a program that runs as root for every user."""
+    status = path.lstat()
+    return stat.S_ISREG(status.st_mode) and status.st_uid == 0 and status.st_mode & 0o4100 == 0o4100
+
+
 def check_privileges(root):
-    """Set-user-ID programs keep their bit; polkit's agent helper can run as root.
+    """Set-user-ID programs are root's and keep their bit; polkit's agent helper can run as root.
 
     polkitd 127 and later installs polkit-agent-helper-1 without the
     set-user-ID bit on systemd systems: agents reach it through
@@ -189,10 +196,11 @@ def check_privileges(root):
             if name in SETUID_ROOT:
                 return f'{name} is missing'
             continue
-        if not path.stat().st_mode & 0o4000:
-            return f'{name} is not set-user-ID (mode {path.stat().st_mode & 0o7777:04o})'
+        if not setuid_root(path):
+            status = path.lstat()
+            return f'{name} is not a set-user-ID root program ({stat.filemode(status.st_mode)}, owner {status.st_uid})'
     helper = root.path(POLKIT_HELPER)
-    if helper.exists() and not helper.stat().st_mode & 0o4000:
+    if helper.exists() and not setuid_root(helper):
         unit = root.path(f'/usr/lib/systemd/system/{POLKIT_SOCKET}')
         wants = root.path('/etc/systemd/system/sockets.target.wants') / POLKIT_SOCKET
         if not unit.is_file():
@@ -303,6 +311,7 @@ def check_boot(args):
 
 REPO = '/etc/portage/repos.conf/aurora.conf'
 PROFILE = '/var/db/repos/aurora/profiles/aurora/minimal'
+GENTOO_BINHOST = 'https://distfiles.gentoo.org/releases/arm64/binpackages/'
 
 
 def ini_sections(text):
@@ -341,12 +350,17 @@ def check_portage(root, overlay_url):
     hosts = {}
     for path in sorted(root.path('/etc/portage/binrepos.conf').glob('*.conf')):
         hosts.update(ini_sections(path.read_text()))
+    if not hosts.get('gentoo', {}).get('sync-uri', '').startswith(GENTOO_BINHOST):
+        return f'the [gentoo] binary package host is not {GENTOO_BINHOST}'
     for name, values in hosts.items():
         if not values.get('sync-uri', '').startswith('https://'):
             return f"binary package host [{name}] is {values.get('sync-uri')!r}, not https"
         if values.get('verify-signature') != 'true':
             return f'signatures of binary package host [{name}] are not verified'
-    if 'binpkg-request-signature' not in assignments(root.text('/etc/portage/make.conf')).get('FEATURES', '').split():
+    features = assignments(root.text('/etc/portage/make.conf')).get('FEATURES', '').split()
+    if 'getbinpkg' not in features:
+        return "make.conf does not use Gentoo's binary packages (FEATURES=getbinpkg)"
+    if 'binpkg-request-signature' not in features:
         return 'make.conf does not refuse unsigned binary packages (FEATURES=binpkg-request-signature)'
     if root.path('/etc/portage/gnupg').exists():
         return "the image carries the build's Portage keyring (/etc/portage/gnupg)"
