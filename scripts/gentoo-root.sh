@@ -26,10 +26,6 @@ print(base["stage3"][sys.argv[2]], base["snapshot"], sep="\n")' "$base" "gentoo-
   # Installing the kernel, aura or U-Boot runs update-aura. build-image writes
   # Stage 2 once, when everything is in place.
   echo 'AURA_UPDATE_DISABLED=1' > "$2/etc/default/update-aura"
-  # installkernel refuses to run dracut in a chroot, where it might copy the
-  # builder's command line. finalize-image makes the final initramfs without it.
-  install -d "$2/etc/kernel/install.d"
-  touch "$2/etc/kernel/install.d/05-check-chroot.install"
 }
 
 # configure_portage PROFILE DIR: the aurora profile and repository. The stage3

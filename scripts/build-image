@@ -202,8 +202,7 @@ printf '\nAURORA_HARDEN_GRUB=1\n' >> "$target/etc/default/update-m1n1"
 # Nothing the build used stays. Each Mac makes its own Portage keyring.
 kill "$server"
 server=''
-rm -rf "$target/etc/portage/binrepos.conf/aurora-build.conf" "$target/etc/portage/gnupg" \
-  "$target/etc/kernel/install.d/05-check-chroot.install"
+rm -rf "$target/etc/portage/binrepos.conf/aurora-build.conf" "$target/etc/portage/gnupg"
 for path in var/tmp/portage var/cache/binhost var/cache/binpkgs var/cache/distfiles; do
   umount "$target/$path"
 done
