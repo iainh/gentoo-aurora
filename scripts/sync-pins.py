@@ -65,9 +65,10 @@ def main():
     uboot_path, uboot = ebuild(args.overlay, 'sys-boot/u-boot-aurora')
     scripts_path, _ = ebuild(args.overlay, 'sys-apps/aurora-scripts')
     bindgen_path, bindgen = ebuild(args.overlay, 'dev-util/bindgen')
+    platform_path, platform = ebuild(args.overlay, 'sys-apps/aurora-platform')
 
-    # 1.0.0_beta23_p1 is aura 1.0.0b23.1.
-    aura_pv = re.search(r'aura-(.+)\.ebuild$', aura_path.name)[1].replace('_beta', 'b').replace('_p', '.')
+    # 1.0.0_beta23_p1-r1 is aura 1.0.0b23.1.
+    aura_pv = re.search(r'aura-(.+?)(?:-r\d+)?\.ebuild$', aura_path.name)[1].replace('_beta', 'b').replace('_p', '.')
     scripts_pv = re.search(r'aurora-scripts-(.+)\.ebuild$', scripts_path.name)[1]
     alarm_scripts = (f"{pkgbuild_value(scripts_pkgbuild, 'pkgver')}_p"
                      f"{pkgbuild_value(scripts_pkgbuild, 'pkgrel')}")
@@ -82,6 +83,8 @@ def main():
         ('aura the kernel needs', kernel_path, aura_pv, '>=' + pkgbuild_value(linux_pkgbuild, '_aura_version')),
         ('U-Boot commit', uboot_path, variable(uboot, 'UBOOT_COMMIT'), sources['uboot-aurora']['commit']),
         ('update-aura', scripts_path, scripts_pv, alarm_scripts),
+        ('aurora-platform commit', platform_path, variable(platform, 'PLATFORM_COMMIT'),
+         sources['aurora-firstboot']['commit']),
     ]
     drift = False
     for label, path, ours, theirs in rows:
