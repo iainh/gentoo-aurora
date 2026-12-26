@@ -1,0 +1,40 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# Download the latest arm64 stage3 and check Gentoo's signature on it with the
+# release key in keys/.
+#
+#   scripts/fetch-stage3 FLAVOUR DIR      (FLAVOUR: desktop-systemd, ...)
+#
+# DIR must be a new directory only root can write to (mktemp -d), so nobody
+# can swap the archive between the check and unpacking it. Prints its path.
+set -euo pipefail
+
+flavour=${1:?usage: $0 FLAVOUR DIR}
+dir=${2:?usage: $0 FLAVOUR DIR}
+mirror=${GENTOO_MIRROR:-https://distfiles.gentoo.org}
+autobuilds=$mirror/releases/arm64/autobuilds
+# Gentoo Linux Release Engineering (Automated Weekly Release Key),
+# https://www.gentoo.org/downloads/signatures/
+fingerprint=13EBBDBEDE7A12775DFDB1BABB572E0E2D182910
+
+keys=$(cd "$(dirname "$0")/.." && pwd)/keys/gentoo-release.asc
+
+die() { echo "fetch-stage3: $*" >&2; exit 1; }
+
+[[ $(stat -c '%u %a' "$dir") == "$EUID 700" ]] || die "$dir must be a private directory (mktemp -d)"
+
+latest=$(curl -fsSL "$autobuilds/latest-stage3-arm64-$flavour.txt" | awk '/^[0-9].*\.tar\.xz /{print $1; exit}')
+[[ $latest =~ ^[0-9TZ]+/stage3-arm64-[A-Za-z0-9_-]+\.tar\.xz$ ]] || die "cannot find the latest stage3-arm64-$flavour"
+tarball=$dir/${latest##*/}
+curl -fL --retry 3 -o "$tarball" "$autobuilds/$latest" >&2
+curl -fsSL --retry 3 -o "$tarball.asc" "$autobuilds/$latest.asc"
+
+export GNUPGHOME=$dir/gnupg
+install -d -m 700 "$GNUPGHOME"
+trap 'gpgconf --kill all 2>/dev/null || true' EXIT
+gpg --batch --quiet --import "$keys" >&2
+status=$(gpg --batch --status-fd 1 --verify "$tarball.asc" "$tarball") || die "the stage3 signature did not verify"
+# The last field of VALIDSIG is the primary key's fingerprint.
+awk -v key="$fingerprint" '$2 == "GOODSIG" { good = 1 } $2 == "VALIDSIG" && $NF == key { valid = 1 }
+    END { exit !(good && valid) }' <<< "$status" || die "the stage3 is not signed by Gentoo's release key $fingerprint"
+printf '%s\n' "$tarball"
